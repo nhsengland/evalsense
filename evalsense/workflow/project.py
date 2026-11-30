@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import shutil
 from tempfile import NamedTemporaryFile
@@ -126,8 +127,22 @@ class Project:
         """Saves the project metadata to disk."""
         self.project_path.mkdir(parents=True, exist_ok=True)
         metadata_file = self.project_path / self.METADATA_FILE
-        with open(metadata_file, "w", encoding="utf-8") as f:
-            f.write(self.records.model_dump_json(indent=4))
+        payload = self.records.model_dump_json(indent=4)
+        temporary_path = None
+        try:
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.project_path,
+                prefix=".metadata-", suffix=".tmp", delete=False,
+            ) as temporary:
+                temporary_path = Path(temporary.name)
+                temporary.write(payload)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+            temporary_path.replace(metadata_file)
+            temporary_path = None
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
 
     def remove(self) -> None:
         """Removes the project from disk."""
