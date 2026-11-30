@@ -1,9 +1,13 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import shutil
 from tempfile import NamedTemporaryFile
+from threading import RLock
 from typing import Literal, overload
 
+from filelock import FileLock
 from inspect_ai.log import EvalLog, read_eval_log
 from pydantic import BaseModel, field_serializer, model_validator
 
@@ -82,21 +86,33 @@ class Project:
         """
         PROJECTS_PATH.mkdir(parents=True, exist_ok=True)
         self.name = name
+        self._thread_lock = RLock()
+        lock_directory = PROJECTS_PATH / ".project-locks"
+        lock_directory.mkdir(exist_ok=True)
+        # The lock survives project removal and preserves filesystem name aliases.
+        self._file_lock = FileLock(
+            str(lock_directory / to_safe_filename(name)), timeout=30,
+            preserve_lock_file=True,
+        )
+        self._transaction_depth = 0
+        self._changed_keys: set[GenerationRecord | EvaluationRecord] = set()
+        self._pending_log_removals: list[ResultRecord] = []
 
-        if reset_project:
-            self.remove()
+        with self._thread_lock, self._file_lock:
+            if reset_project:
+                self.remove()
 
-        project_exists = self.project_path.exists()
-        if project_exists and not load_existing:
-            raise ValueError(
-                f"Project with name {name} already exists. "
-                "Either choose a different name or set load_existing=True."
-            )
-        elif project_exists:
-            self._load_existing_project()
-        else:
-            self.records = ProjectRecords()
-            self._save()
+            project_exists = self.project_path.exists()
+            if project_exists and not load_existing:
+                raise ValueError(
+                    f"Project with name {name} already exists. "
+                    "Either choose a different name or set load_existing=True."
+                )
+            elif project_exists:
+                self._load_existing_project()
+            else:
+                self.records = ProjectRecords()
+                self._write_metadata()
 
     @property
     def project_path(self) -> Path:
@@ -113,17 +129,61 @@ class Project:
         """Returns the path to the evaluation log directory."""
         return self.project_path / "evaluation_logs"
 
+    def _read_metadata(self) -> ProjectRecords:
+        """Read metadata without inspecting or modifying experiment logs."""
+        metadata_file = self.project_path / self.METADATA_FILE
+        try:
+            return ProjectRecords.model_validate_json(
+                metadata_file.read_text(encoding="utf-8")
+            )
+        except FileNotFoundError:
+            raise ValueError(
+                f"Attempting to load a non-existent project {self.name}."
+            ) from None
+
     def _load_existing_project(self) -> None:
         """Loads an existing project from disk."""
-        metadata_file = self.project_path / self.METADATA_FILE
-        if not metadata_file.exists():
-            raise ValueError(f"Attempting to load a non-existent project {self.name}.")
-
-        with open(metadata_file, "r", encoding="utf-8") as f:
-            self.records = ProjectRecords.model_validate_json(f.read())
+        self.records = self._read_metadata()
         self.cleanup_incomplete_logs()
 
+    @contextmanager
+    def _transaction(self) -> Iterator[None]:
+        """Reload and commit one mutation while excluding other project writers."""
+        with self._thread_lock, self._file_lock:
+            if self._transaction_depth:
+                yield
+                return
+            self.records = self._read_metadata()
+            before = self.records.model_copy(deep=True)
+            self._changed_keys = set()
+            self._pending_log_removals = []
+            self._transaction_depth = 1
+            try:
+                yield
+                if self._changed_keys:
+                    self._save()
+            except BaseException:
+                self.records = before
+                raise
+            finally:
+                self._transaction_depth = 0
+            # A failed metadata publication must never delete a referenced log.
+            for record in self._pending_log_removals:
+                try:
+                    self._remove_log_file(record)
+                except OSError as exc:
+                    logger.warning(
+                        f"Metadata saved, but an obsolete log could not be removed: {exc}"
+                    )
+            self._pending_log_removals = []
+
     def _save(self) -> None:
+        """Commit only the fresh state held by the current transaction."""
+        if not self._transaction_depth:
+            raise RuntimeError("Use update_record() or remove_record() to save changes.")
+        self._write_metadata()
+
+    def _write_metadata(self) -> None:
         """Saves the project metadata to disk."""
         self.project_path.mkdir(parents=True, exist_ok=True)
         metadata_file = self.project_path / self.METADATA_FILE
@@ -146,8 +206,9 @@ class Project:
 
     def remove(self) -> None:
         """Removes the project from disk."""
-        if self.project_path.exists():
-            shutil.rmtree(self.project_path)
+        with self._thread_lock, self._file_lock:
+            if self.project_path.exists():
+                shutil.rmtree(self.project_path)
 
     def _remove_log_file(
         self,
@@ -188,47 +249,49 @@ class Project:
                 refresh an evaluation from its current successful generation.
                 Defaults to False. Applies only to EvaluationRecord keys.
         """
-        current_record = self.get_record(
-            record_key,
-            init_eval_record_from_generations=init_eval_record_from_generations,
-        )
-        outdated_evaluations = []
-        if type(record_key) is GenerationRecord and record_value.status == "success":
-            dependent_evaluations = [
-                (key, result)
-                for key, result in self.records.evaluation.items()
-                if key.generation_record == record_key and result.status == "success"
-            ]
-            if dependent_evaluations:
-                source = (
-                    GenerationSource.capture(record_value.log_location)
-                    if record_value.log_location
-                    and Path(record_value.log_location).is_file()
-                    else None
-                )
-                outdated_evaluations = [
+        with self._transaction():
+            current_record = self.get_record(
+                record_key,
+                init_eval_record_from_generations=init_eval_record_from_generations,
+            )
+            outdated_evaluations = []
+            if type(record_key) is GenerationRecord and record_value.status == "success":
+                dependent_evaluations = [
                     (key, result)
-                    for key, result in dependent_evaluations
-                    if source is None or result.source_generation != source
+                    for key, result in self.records.evaluation.items()
+                    if key.generation_record == record_key and result.status == "success"
                 ]
-        if type(record_key) is GenerationRecord:
-            self.records.generation[record_key] = record_value
-            for key, result in outdated_evaluations:
-                self.records.evaluation[key] = result.model_copy(
-                    update={"status": "started"}
-                )
-        elif type(record_key) is EvaluationRecord:
-            self.records.evaluation[record_key] = record_value
-        else:
-            raise TypeError(f"Invalid record type: {type(record_key)}")
-        if (
-            not keep_previous_log
-            and current_record is not None
-            and current_record.log_location is not None
-            and current_record.log_location != record_value.log_location
-        ):
-            self._remove_log_file(current_record)
-        self._save()
+                if dependent_evaluations:
+                    source = (
+                        GenerationSource.capture(record_value.log_location)
+                        if record_value.log_location
+                        and Path(record_value.log_location).is_file()
+                        else None
+                    )
+                    outdated_evaluations = [
+                        (key, result)
+                        for key, result in dependent_evaluations
+                        if source is None or result.source_generation != source
+                    ]
+            if type(record_key) is GenerationRecord:
+                self.records.generation[record_key] = record_value
+                for key, result in outdated_evaluations:
+                    self.records.evaluation[key] = result.model_copy(
+                        update={"status": "started"}
+                    )
+            elif type(record_key) is EvaluationRecord:
+                self.records.evaluation[record_key] = record_value
+            else:
+                raise TypeError(f"Invalid record type: {type(record_key)}")
+            if (
+                not keep_previous_log
+                and current_record is not None
+                and current_record.log_location is not None
+                and current_record.log_location != record_value.log_location
+            ):
+                self._pending_log_removals.append(current_record)
+            self._changed_keys.add(record_key)
+            self._changed_keys.update(key for key, _ in outdated_evaluations)
 
     def remove_record(
         self,
@@ -240,15 +303,17 @@ class Project:
             record_key (GenerationRecord | EvaluationRecord): The generation
                 or evaluation record to remove.
         """
-        if type(record_key) is GenerationRecord:
-            record = self.records.generation.pop(record_key, None)
-        elif type(record_key) is EvaluationRecord:
-            record = self.records.evaluation.pop(record_key, None)
-        else:
-            raise TypeError(f"Invalid record type: {type(record_key)}")
+        with self._transaction():
+            if type(record_key) is GenerationRecord:
+                record = self.records.generation.pop(record_key, None)
+            elif type(record_key) is EvaluationRecord:
+                record = self.records.evaluation.pop(record_key, None)
+            else:
+                raise TypeError(f"Invalid record type: {type(record_key)}")
 
-        self._remove_log_file(record)
-        self._save()
+            if record is not None:
+                self._pending_log_removals.append(record)
+                self._changed_keys.add(record_key)
 
     def _retrieve_verify_record(self, record_key: GenerationRecord | EvaluationRecord):
         """Retrieves and verifies the generation or evaluation record.
@@ -302,68 +367,70 @@ class Project:
             ResultRecord | None: The generation or evaluation result, or None if
                 a valid record does not exist.
         """
-        if type(record_key) is GenerationRecord:
-            return self._retrieve_verify_record(record_key)
-        elif type(record_key) is EvaluationRecord:
-            retrieved_eval_record = self._retrieve_verify_record(record_key)
-            if not init_eval_record_from_generations:
-                return retrieved_eval_record
-
-            generation_result = self._retrieve_verify_record(
-                record_key.generation_record
-            )
-            if (
-                generation_result is None
-                or generation_result.status != "success"
-                or generation_result.log_location is None
-            ):
-                return None
-
-            source = GenerationSource.capture(generation_result.log_location)
-            if retrieved_eval_record is not None and retrieved_eval_record.log_location:
-                # Older projects could store a failed generation as an evaluation.
-                evaluation_path = Path(retrieved_eval_record.log_location)
-                if (
-                    retrieved_eval_record.source_generation == source
-                    and evaluation_path.resolve().parent == self.evaluation_log_path.resolve()
-                    and evaluation_path.resolve() != Path(generation_result.log_location).resolve()
-                ):
+        with self._transaction():
+            if type(record_key) is GenerationRecord:
+                return self._retrieve_verify_record(record_key)
+            elif type(record_key) is EvaluationRecord:
+                retrieved_eval_record = self._retrieve_verify_record(record_key)
+                if not init_eval_record_from_generations:
                     return retrieved_eval_record
 
-            # Create a new evaluation log based on the generation log
-            log_path = Path(generation_result.log_location)
-            log_time = log_path.stem.split("_", 1)[0]
-            source_id = fingerprint(source)
-            new_log_path = self.evaluation_log_path / (
-                f"{log_time}_evaluation-{fingerprint(record_key)}_"
-                f"{source_id}{log_path.suffix}"
-            )
-            self._copy_generation_log(source, new_log_path)
-            new_record = ResultRecord(
-                log_location=str(new_log_path),
-                source_generation=source,
-            )
-            self.update_record(record_key, new_record)
-            return new_record
-        else:
-            raise TypeError(f"Invalid record type: {type(record_key)}")
+                generation_result = self._retrieve_verify_record(
+                    record_key.generation_record
+                )
+                if (
+                    generation_result is None
+                    or generation_result.status != "success"
+                    or generation_result.log_location is None
+                ):
+                    return None
+
+                source = GenerationSource.capture(generation_result.log_location)
+                if retrieved_eval_record is not None and retrieved_eval_record.log_location:
+                    # Older projects could store a failed generation as an evaluation.
+                    evaluation_path = Path(retrieved_eval_record.log_location)
+                    if (
+                        retrieved_eval_record.source_generation == source
+                        and evaluation_path.resolve().parent == self.evaluation_log_path.resolve()
+                        and evaluation_path.resolve() != Path(generation_result.log_location).resolve()
+                    ):
+                        return retrieved_eval_record
+
+                # Create a new evaluation log based on the generation log
+                log_path = Path(generation_result.log_location)
+                log_time = log_path.stem.split("_", 1)[0]
+                source_id = fingerprint(source)
+                new_log_path = self.evaluation_log_path / (
+                    f"{log_time}_evaluation-{fingerprint(record_key)}_"
+                    f"{source_id}{log_path.suffix}"
+                )
+                self._copy_generation_log(source, new_log_path)
+                new_record = ResultRecord(
+                    log_location=str(new_log_path),
+                    source_generation=source,
+                )
+                self.update_record(record_key, new_record)
+                return new_record
+            else:
+                raise TypeError(f"Invalid record type: {type(record_key)}")
 
     def _matches_generation_source(
         self, record_key: GenerationRecord, source: GenerationSource | None
     ) -> bool:
         """Check that scoring still refers to the current successful generation."""
-        current = self.get_record(record_key)
-        if (
-            source is None
-            or current is None
-            or current.status != "success"
-            or current.log_location is None
-        ):
-            return False
-        try:
-            return GenerationSource.capture(current.log_location) == source
-        except OSError:
-            return False
+        with self._transaction():
+            current = self.get_record(record_key)
+            if (
+                source is None
+                or current is None
+                or current.status != "success"
+                or current.log_location is None
+            ):
+                return False
+            try:
+                return GenerationSource.capture(current.log_location) == source
+            except OSError:
+                return False
 
     def _copy_generation_log(self, source: GenerationSource, destination: Path) -> None:
         """Publish a complete copy only after verifying its source bytes."""
@@ -399,14 +466,15 @@ class Project:
             EvalLog | None: The evaluation log, or None if a valid log does not
                 exist.
         """
-        record = self.get_record(
-            record_key,
-            init_eval_record_from_generations=init_eval_record_from_generations,
-        )
-        if record is not None and record.log_location is not None:
-            log_path = Path(record.log_location)
-            if log_path.exists():
-                return read_eval_log(str(log_path))
+        with self._transaction():
+            record = self.get_record(
+                record_key,
+                init_eval_record_from_generations=init_eval_record_from_generations,
+            )
+            if record is not None and record.log_location is not None:
+                log_path = Path(record.log_location)
+                if log_path.exists():
+                    return read_eval_log(str(log_path))
 
     @overload
     def get_logs(
@@ -436,25 +504,26 @@ class Project:
         Returns:
             dict[GenerationRecord | EvaluationRecord, EvalLog]: A dictionary of logs.
         """
-        if type == "generation":
-            records = self.records.generation
-        elif type == "evaluation":
-            records = self.records.evaluation
-        else:
-            raise ValueError(f"Invalid log type: {type}")
+        with self._transaction():
+            if type == "generation":
+                records = self.records.generation
+            elif type == "evaluation":
+                records = self.records.evaluation
+            else:
+                raise ValueError(f"Invalid log type: {type}")
 
-        results = {}
-        for key, value in records.items():
-            if status is not None and value.status != status:
-                continue
-            if value.log_location is not None:
-                log_path = Path(value.log_location)
-                if log_path.exists():
-                    eval_log = read_eval_log(str(log_path))
-                    if eval_log is not None:
-                        results[key] = eval_log
+            results = {}
+            for key, value in records.items():
+                if status is not None and value.status != status:
+                    continue
+                if value.log_location is not None:
+                    log_path = Path(value.log_location)
+                    if log_path.exists():
+                        eval_log = read_eval_log(str(log_path))
+                        if eval_log is not None:
+                            results[key] = eval_log
 
-        return dict(sorted(results.items()))
+            return dict(sorted(results.items()))
 
     def _owns_generation_log(
         self, log: EvalLog, attempt_dir: Path, task_name: str, generation_id: str
