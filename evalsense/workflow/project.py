@@ -266,7 +266,7 @@ class Project:
             for record in self._pending_log_removals:
                 try:
                     self._remove_log_file(record)
-                except OSError as exc:
+                except (OSError, RuntimeError, ValueError) as exc:
                     logger.warning(
                         f"Metadata saved, but an obsolete log could not be removed: {exc}"
                     )
@@ -324,13 +324,8 @@ class Project:
         if record is None or record.log_location is None:
             return
         log_path = Path(record.log_location)
-        for records in (self.records.generation, self.records.evaluation):
-            if any(
-                other.log_location and Path(other.log_location).resolve() == log_path.resolve()
-                for other in records.values()
-            ):
-                return
-        log_path.unlink(missing_ok=True)
+        if not self._is_referenced_log_path(log_path):
+            log_path.unlink(missing_ok=True)
 
     def update_record(
         self,
@@ -531,6 +526,12 @@ class Project:
                     f"{log_time}_evaluation-{fingerprint(record_key)}_"
                     f"{source_id}{log_path.suffix}"
                 )
+                if new_log_path.exists():
+                    # A previous score or interrupted copy may already own this path.
+                    # Preserve it if publishing the refreshed metadata later fails.
+                    new_log_path = new_log_path.with_name(
+                        f"{new_log_path.stem}_{uuid4().hex}{new_log_path.suffix}"
+                    )
                 self._copy_generation_log(source, new_log_path)
                 new_record = ResultRecord(
                     log_location=str(new_log_path),
@@ -721,6 +722,39 @@ class Project:
             return log
         return None
 
+    def _referenced_log_paths(self) -> set[Path]:
+        """Return direct log and generation-source references across both maps."""
+        return {
+            Path(location).resolve()
+            for records in (self.records.generation, self.records.evaluation)
+            for record in records.values()
+            for location in (
+                record.log_location,
+                record.source_generation.log_location
+                if record.source_generation is not None
+                else None,
+            )
+            if location is not None
+        }
+
+    def _is_referenced_log_path(
+        self, path: Path, references: set[Path] | None = None
+    ) -> bool:
+        """Protect path aliases and files whose reference identity is uncertain."""
+        if references is None:
+            references = self._referenced_log_paths()
+        if path.resolve() in references:
+            return True
+        for reference in references:
+            try:
+                if path.samefile(reference):
+                    return True
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return True
+        return False
+
     def get_incomplete_logs(
         self,
         type: Literal["generation", "evaluation"],
@@ -733,34 +767,31 @@ class Project:
         Returns:
             list[EvalLog]: A list of incomplete logs.
         """
-        if type == "generation":
-            log_path = self.generation_log_path
-        elif type == "evaluation":
-            log_path = self.evaluation_log_path
-        else:
-            raise ValueError(f"Invalid log type: {type}")
+        with self._transaction():
+            if type == "generation":
+                log_path = self.generation_log_path
+            elif type == "evaluation":
+                log_path = self.evaluation_log_path
+            else:
+                raise ValueError(f"Invalid log type: {type}")
 
-        known_logs = {
-            Path(record.log_location).resolve()
-            for records in (self.records.generation, self.records.evaluation)
-            for record in records.values()
-            if record.log_location is not None
-        }
-        incomplete_logs = []
-        extensions = [".json", ".eval"]
-        for ext in extensions:
-            for log_file in log_path.glob(f"*{ext}"):
-                if log_file.resolve() not in known_logs:
-                    loaded_log = read_eval_log(str(log_file))
-                    incomplete_logs.append(loaded_log)
-        return incomplete_logs
+            known_logs = self._referenced_log_paths()
+            incomplete_logs = []
+            extensions = [".json", ".eval"]
+            for ext in extensions:
+                for log_file in log_path.glob(f"*{ext}"):
+                    if not self._is_referenced_log_path(log_file, known_logs):
+                        loaded_log = read_eval_log(str(log_file))
+                        incomplete_logs.append(loaded_log)
+            return incomplete_logs
 
     def cleanup_incomplete_logs(self):
         """Removes all incomplete logs in the project directory."""
-        incomplete_logs = self.get_incomplete_logs(
-            "generation"
-        ) + self.get_incomplete_logs("evaluation")
-        for log in incomplete_logs:
-            log_path = Path(log.location)
-            if log_path.exists():
-                log_path.unlink()
+        with self._transaction():
+            incomplete_logs = self.get_incomplete_logs(
+                "generation"
+            ) + self.get_incomplete_logs("evaluation")
+            for log in incomplete_logs:
+                log_path = Path(log.location)
+                if log_path.exists() and not self._is_referenced_log_path(log_path):
+                    log_path.unlink()
