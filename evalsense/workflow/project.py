@@ -1,15 +1,18 @@
 from collections.abc import Iterator
 from contextlib import contextmanager
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 from tempfile import NamedTemporaryFile
 from threading import RLock
 from typing import Literal, overload
+from uuid import uuid4
 
 from filelock import FileLock
 from inspect_ai.log import EvalLog, read_eval_log
-from pydantic import BaseModel, field_serializer, model_validator
+from pydantic import BaseModel, Field, StrictInt, field_serializer, model_validator
 
 from evalsense.constants import PROJECTS_PATH
 from evalsense.evaluation import (
@@ -26,11 +29,40 @@ from evalsense.utils.cache import fingerprint
 logger = get_logger(__name__)
 
 
+class ProjectConflictError(RuntimeError):
+    """A record or project changed since this operation observed it."""
+
+
+def _record_identity(record_key: GenerationRecord | EvaluationRecord) -> str:
+    """Identify a metadata key independently of package versions."""
+    if type(record_key) not in (GenerationRecord, EvaluationRecord):
+        raise TypeError(f"Invalid record type: {type(record_key)}")
+    payload = [
+        "evalsense-project-record-v1", type(record_key).__name__,
+        record_key.model_dump(mode="json"),
+    ]
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
 class ProjectRecords(BaseModel):
     """Metadata for generation and evaluation records associated with a project."""
 
+    project_id: str | None = Field(default=None, min_length=1)
+    revision: int = Field(default=0, ge=0, strict=True)
+    record_revisions: dict[str, StrictInt] = {}
     generation: dict[GenerationRecord, ResultRecord] = {}
     evaluation: dict[EvaluationRecord, ResultRecord] = {}
+
+    @model_validator(mode="after")
+    def validate_revisions(self) -> "ProjectRecords":
+        if any(
+            value < 1 or value > self.revision
+            for value in self.record_revisions.values()
+        ):
+            raise ValueError("Record revisions must lie within the project revision.")
+        return self
 
     @field_serializer("generation")
     def serialise_generation(
@@ -97,6 +129,8 @@ class Project:
         self._transaction_depth = 0
         self._changed_keys: set[GenerationRecord | EvaluationRecord] = set()
         self._pending_log_removals: list[ResultRecord] = []
+        self._acknowledged: set[GenerationRecord | EvaluationRecord] = set()
+        self._next_revision = 0
 
         with self._thread_lock, self._file_lock:
             if reset_project:
@@ -111,8 +145,9 @@ class Project:
             elif project_exists:
                 self._load_existing_project()
             else:
-                self.records = ProjectRecords()
+                self.records = ProjectRecords(project_id=uuid4().hex)
                 self._write_metadata()
+                self._remember_loaded_state()
 
     @property
     def project_path(self) -> Path:
@@ -144,7 +179,45 @@ class Project:
     def _load_existing_project(self) -> None:
         """Loads an existing project from disk."""
         self.records = self._read_metadata()
+        self._remember_loaded_state()
         self.cleanup_incomplete_logs()
+
+    def _remember_loaded_state(self) -> None:
+        self._project_id = self.records.project_id
+        self._last_revision = self.records.revision
+        self._observed_revisions = self.records.record_revisions.copy()
+
+    def _check_project(self, records: ProjectRecords) -> None:
+        if records.project_id != self._project_id:
+            raise ProjectConflictError(
+                "The project was reset or recreated. Reopen it before making changes."
+            )
+        if records.revision < self._last_revision:
+            raise ProjectConflictError("Project metadata revisions moved backwards.")
+
+    def _record_revision(self, record_key: GenerationRecord | EvaluationRecord) -> int:
+        if record_key in self._changed_keys:
+            return self._next_revision
+        return self.records.record_revisions.get(_record_identity(record_key), 0)
+
+    def _check_record_revision(
+        self, record_key: GenerationRecord | EvaluationRecord,
+        expected_revision: int | None = None,
+    ) -> None:
+        identity = _record_identity(record_key)
+        actual = self._record_revision(record_key)
+        if expected_revision is None:
+            expected_revision = (
+                actual if record_key in self._acknowledged
+                else self._observed_revisions.get(identity, 0)
+            )
+        if type(expected_revision) is not int or expected_revision < 0:
+            raise ValueError("expected_revision must be a non-negative integer.")
+        if actual != expected_revision:
+            raise ProjectConflictError(
+                "The record changed in another operation. Read the latest record "
+                "before deciding whether to retry."
+            )
 
     @contextmanager
     def _transaction(self) -> Iterator[None]:
@@ -153,15 +226,37 @@ class Project:
             if self._transaction_depth:
                 yield
                 return
-            self.records = self._read_metadata()
+            try:
+                latest = self._read_metadata()
+            except ValueError:
+                if not (self.project_path / self.METADATA_FILE).exists():
+                    raise ProjectConflictError(
+                        "The project was removed. Reopen it before making changes."
+                    ) from None
+                raise
+            self._check_project(latest)
+            self.records = latest
             before = self.records.model_copy(deep=True)
             self._changed_keys = set()
+            self._acknowledged = set()
+            self._next_revision = before.revision + 1
             self._pending_log_removals = []
             self._transaction_depth = 1
             try:
                 yield
                 if self._changed_keys:
+                    self.records.revision = self._next_revision
+                    for key in self._changed_keys:
+                        self.records.record_revisions[_record_identity(key)] = (
+                            self._next_revision
+                        )
                     self._save()
+                for key in self._acknowledged | self._changed_keys:
+                    identity = _record_identity(key)
+                    self._observed_revisions[identity] = (
+                        self.records.record_revisions.get(identity, 0)
+                    )
+                self._last_revision = self.records.revision
             except BaseException:
                 self.records = before
                 raise
@@ -208,6 +303,13 @@ class Project:
         """Removes the project from disk."""
         with self._thread_lock, self._file_lock:
             if self.project_path.exists():
+                if hasattr(self, "_project_id"):
+                    latest = self._read_metadata()
+                    self._check_project(latest)
+                    if latest.revision != self._last_revision:
+                        raise ProjectConflictError(
+                            "The project changed. Reopen it before removing it."
+                        )
                 shutil.rmtree(self.project_path)
 
     def _remove_log_file(
@@ -237,7 +339,8 @@ class Project:
         *,
         keep_previous_log: bool = False,
         init_eval_record_from_generations: bool = False,
-    ):
+        expected_revision: int | None = None,
+    ) -> int:
         """Updates the generation or evaluation record with the specified result.
 
         Args:
@@ -248,8 +351,17 @@ class Project:
             init_eval_record_from_generations (bool): Whether to initialise or
                 refresh an evaluation from its current successful generation.
                 Defaults to False. Applies only to EvaluationRecord keys.
+            expected_revision (int | None): Expected revision captured before a
+                longer operation. Defaults to this instance's last observation.
+
+        Returns:
+            int: The committed revision of the updated record.
+
+        Raises:
+            ProjectConflictError: If another operation changed this record.
         """
         with self._transaction():
+            self._check_record_revision(record_key, expected_revision)
             current_record = self.get_record(
                 record_key,
                 init_eval_record_from_generations=init_eval_record_from_generations,
@@ -292,6 +404,7 @@ class Project:
                 self._pending_log_removals.append(current_record)
             self._changed_keys.add(record_key)
             self._changed_keys.update(key for key, _ in outdated_evaluations)
+            return self._next_revision
 
     def remove_record(
         self,
@@ -304,6 +417,8 @@ class Project:
                 or evaluation record to remove.
         """
         with self._transaction():
+            self._check_record_revision(record_key)
+            self._acknowledged.add(record_key)
             if type(record_key) is GenerationRecord:
                 record = self.records.generation.pop(record_key, None)
             elif type(record_key) is EvaluationRecord:
@@ -326,6 +441,7 @@ class Project:
             ResultRecord | None: The generation or evaluation result, or None if
                 a valid record does not exist.
         """
+        self._acknowledged.add(record_key)
         if type(record_key) is GenerationRecord:
             retrieved_record = self.records.generation.get(record_key, None)
         elif type(record_key) is EvaluationRecord:
@@ -413,6 +529,17 @@ class Project:
                 return new_record
             else:
                 raise TypeError(f"Invalid record type: {type(record_key)}")
+
+    def _get_record_snapshot(
+        self, record_key: GenerationRecord | EvaluationRecord, *,
+        init_eval_record_from_generations: bool = False,
+    ) -> tuple[ResultRecord | None, int]:
+        with self._transaction():
+            record = self.get_record(
+                record_key,
+                init_eval_record_from_generations=init_eval_record_from_generations,
+            )
+            return record, self._record_revision(record_key)
 
     def _matches_generation_source(
         self, record_key: GenerationRecord, source: GenerationSource | None
