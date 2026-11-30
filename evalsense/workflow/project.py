@@ -366,6 +366,17 @@ class Project:
                 record_key,
                 init_eval_record_from_generations=init_eval_record_from_generations,
             )
+            if (
+                type(record_key) is EvaluationRecord
+                and record_value.status == "success"
+                and record_value.source_generation is not None
+                and not self._matches_generation_source(
+                    record_key.generation_record, record_value.source_generation
+                )
+            ):
+                raise ProjectConflictError(
+                    "Generation source changed during evaluation. Rerun evaluation."
+                )
             outdated_evaluations = []
             if type(record_key) is GenerationRecord and record_value.status == "success":
                 dependent_evaluations = [
@@ -540,6 +551,14 @@ class Project:
                 init_eval_record_from_generations=init_eval_record_from_generations,
             )
             return record, self._record_revision(record_key)
+
+    def _get_log_at_revision(
+        self, record_key: GenerationRecord | EvaluationRecord, revision: int,
+    ) -> EvalLog | None:
+        """Read the log belonging to a previously captured record revision."""
+        with self._transaction():
+            self._check_record_revision(record_key, revision)
+            return self.get_log(record_key)
 
     def _matches_generation_source(
         self, record_key: GenerationRecord, source: GenerationSource | None
