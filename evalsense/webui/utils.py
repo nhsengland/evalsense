@@ -134,7 +134,10 @@ def discover_projects(state: AppState) -> AppState:
         AppState: The updated application state with the list of existing projects.
     """
     try:
-        projects = [entry.name for entry in PROJECTS_PATH.iterdir() if entry.is_dir()]
+        projects = [
+            entry.name for entry in PROJECTS_PATH.iterdir()
+            if entry.is_dir() and entry.name != ".project-locks"
+        ]
     except FileNotFoundError:
         projects = []
     state["existing_projects"] = projects
