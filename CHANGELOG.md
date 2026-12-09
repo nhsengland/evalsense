@@ -7,6 +7,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 ## Unreleased
 
 ### Breaking changes
+- Concurrent updates or removals of the same project record now raise `ProjectConflictError` instead of silently replacing newer metadata. Reset projects require fresh instances. Use public mutation methods and updated writers throughout a shared project.
 - QAGS keeps its public name while changing answer validation and generated-question handling. Malformed answers, empty question sets and incomplete answer batches now raise `QagsValidationError` rather than producing scores; duplicate generated questions count once. Existing scores are not directly comparable: use a new evaluator version or name, or a fresh project, and preserve historical logs.
 
 - Built-in BLEU, ROUGE and BERTScore evaluations now have implementation-aware cache identities. Historical entries remain readable but are not reused. The standard analysers reject mixed or unrecorded implementations under the same labels; analyse legacy results separately.
@@ -28,6 +29,9 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Deliberate two-tier meta-evaluations report pairwise ordering accuracy, concordant/discordant counts and Wilson intervals on the mean-correlation scale. Ties remain explicit exclusions. Three-or-more-tier designs retain sample-level bootstrap intervals.
 
 ### Bug fixes
+- Preserve unrelated registrations from concurrent project instances with locked reload-modify-commit transactions, per-record revisions and atomic metadata replacement.
+- Keep referenced logs until metadata commits, protect current generation-source references, and avoid replacing existing score files during a failed evaluation refresh.
+- Retain pipeline revision expectations across model execution, scoring, retries and failures, and recheck generation provenance during the final evaluation commit.
 - Reject a successful evaluation if its generation was replaced or removed while scoring. Retain the attempted source for diagnosis and retry.
 - Mark previous successful evaluations as needing scoring after their generation is replaced. Preserve their source references and exclude them from successful result summaries.
 - Keep distinct generation attempts in separate evaluation logs, including byte-identical files in different attempt directories.
@@ -60,6 +64,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Show the standard evaluation summary in the web UI when logs contain aggregate metrics only. If correlations fail validation, keep the summary visible and report the reason.
 
 ### Documentation
+- Explain project conflict handling, revision expectations, legacy metadata, lifecycle checks and the limits of metadata transactions.
 - Explain generation source provenance, rerun and rescore behaviour, and refreshing evaluations whose saved source is missing or outdated.
 - Document the complete G-Eval integer-response contract, validation failures, cache migration and the remaining weighted-rating limitations.
 - Document the intended perturbation tiers and their stored IDs in the meta-evaluation notebook.

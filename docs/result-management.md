@@ -60,11 +60,90 @@ must be retained.
 
 Before recording scoring success, the pipeline checks the generation source
 again. If it has been removed or changed, the evaluation is recorded as an error.
-Call `pipeline.evaluate()` again to score the latest successful generation.
-This check does not provide full cross-process transaction guarantees, tracked
-in [#61](https://github.com/nhsengland/evalsense/issues/61), or address retention
-of earlier generation artifacts after a failed rerun, tracked in
-[#62](https://github.com/nhsengland/evalsense/issues/62).
+The metadata commit also checks the source while holding the project lock. A
+change between those checks raises `ProjectConflictError` and leaves the latest
+registration intact. Inspect the current records before rerunning evaluation.
+Retention of earlier generation artifacts after a failed rerun remains tracked
+in [#62](https://github.com/nhsengland/evalsense/issues/62).
+
+## Concurrent project access
+
+Separate `Project` instances can register different generation or evaluation
+keys without erasing each other's updates. Each metadata transaction acquires
+the project's file lock, reloads `metadata.json`, applies its changes and replaces
+the file atomically. The complete replacement is written and flushed before
+publication. A failed write leaves the previous metadata and its referenced
+logs intact. Superseded logs are removed only after a successful commit and only
+when no current direct or generation-source reference protects them. A deletion
+failure is reported as a warning; the committed registration remains valid.
+
+Record removal, missing-log pruning and evaluation initialisation use the same
+transaction. Initialising an evaluation may refresh its generation copy;
+an existing destination is preserved until the replacement metadata is committed.
+Creating, resetting and removing a project also use its lock. Lock files live in
+`.project-locks` alongside the project directories and remain after project
+removal so later operations use the same lock. EvalSense requires
+`filelock>=3.30.0` and requests
+[persistent native lock files](https://py-filelock.readthedocs.io/en/stable/how-to.html#keep-the-lock-file-on-release).
+Storage without native file-lock support is rejected. Do not delete lock files
+while project operations may be running. The file-lock wait has a 30-second
+timeout and raises `filelock.Timeout`.
+
+### Handling conflicting records
+
+An update or removal raises `ProjectConflictError` if another operation changed
+the same key since this instance last observed it. Identical result values still
+count as separate updates. Deletion revisions are retained, so deleting and
+recreating a record cannot hide a conflict.
+
+`get_record(key)` reads and acknowledges the current revision of that key.
+Reading or changing another key does not acknowledge this one. After a conflict,
+inspect the latest result and decide whether replacement or a fresh run is
+appropriate. Do not retry automatically with an older computed result.
+
+```python
+from evalsense.workflow import ProjectConflictError
+
+try:
+    project.update_record(record_key, result)
+except ProjectConflictError:
+    current = project.get_record(record_key)
+    print("The saved result changed:", current)
+    # Decide whether a new run or a deliberate replacement is appropriate.
+```
+
+`update_record()` returns the committed revision. Code that performs longer work
+can retain this integer and pass it as `expected_revision` on its completion
+update. That expectation remains fixed even if the instance reads the key again.
+The pipeline uses this mechanism for generation and scoring, including failures
+and retries, and validates the generation source again when committing a
+successful evaluation.
+
+`project.records` is the instance's last loaded snapshot. `get_logs()` refreshes
+that snapshot without acknowledging each record for replacement. Modify records
+through `update_record()` and `remove_record()`; editing the dictionaries and
+calling the private `_save()` method is unsupported.
+
+### Project lifetime and storage
+
+New projects have an identity that changes on reset or recreation. An instance
+from the previous project cannot write into or remove its replacement. Reopen
+the project after a reset. Whole-project removal also refuses an instance that
+has not observed newer committed metadata.
+
+Older metadata remains readable without a metadata rewrite. Missing revision
+fields are introduced on the next successful update; existing records are
+preserved. All concurrent writers must use an EvalSense version with this
+transaction support. Older writers can discard the new fields and do not
+participate in locking.
+
+Use storage that supports file locking and atomic replacement within a directory.
+The transaction covers metadata and coordinated project log removal. Model calls
+and Inspect log writes take place outside it. Run at most one active operation
+for a given experiment key: a rejected metadata update cannot undo competing
+writes to the same log file. Stop generation and scoring before deliberate log
+cleanup. The lock does not coordinate external file edits or provide a distributed
+transaction across machines, object stores or model services.
 
 ## Versioning custom code
 
