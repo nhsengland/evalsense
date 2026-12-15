@@ -210,7 +210,10 @@ def bleu_epochs() -> ScoreReducer:
 def _observations(score: Score) -> list[dict[str, Any]]:
     metadata = score.metadata or {}
     if "bleu_observations" in metadata:
-        return metadata["bleu_observations"]
+        observations = metadata["bleu_observations"]
+        if not isinstance(observations, list) or not observations:
+            raise ValueError("Expected a non-empty list of BLEU observations.")
+        return observations
     # Inspect's numeric reducers retain only the first metadata dictionary
     # but drop explanations that differ across epochs. Reject that lossy path
     # even when two predictions are identical.
@@ -303,13 +306,22 @@ def bleu_metric(
 
     def metric(scores: list[SampleScore]) -> Value:
         observations = [obs for sample in scores for obs in _observations(sample.score)]
+        if not observations:
+            raise ValueError("Corpus BLEU requires at least one observation.")
         if any(
-            not obs or obs.get("metric_provenance") != implementation.provenance
+            not isinstance(obs, dict)
+            or obs.get("metric_provenance") != implementation.provenance
             for obs in observations
         ):
             raise ValueError(
                 "Corpus BLEU requires scores from the same recorded metric implementation."
             )
+        for obs in observations:
+            for key in ("prediction", "reference"):
+                text = obs.get(key)
+                if not isinstance(text, str) or not text.strip():
+                    raise ValueError(f"Corpus BLEU requires non-empty {key} text.")
+
         bleu_module = implementation.load()
         predictions = [obs["prediction"] for obs in observations]
         references = [obs["reference"] for obs in observations]
