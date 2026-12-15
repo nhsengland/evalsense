@@ -4,7 +4,7 @@ import unittest
 from typing import cast
 
 from inspect_ai import score
-from inspect_ai.log import EvalLog
+from inspect_ai.log import EvalError, EvalLog
 from inspect_ai.scorer import Scorer
 
 from evalsense.evaluation.evaluators import bleu_epochs, get_bleu_evaluator
@@ -79,3 +79,44 @@ class BleuEpochTests(unittest.TestCase):
             scorer = cast(Scorer, get_bleu_evaluator().scorer)
             with self.assertRaisesRegex(ValueError, "sample ID"):
                 score(log, scorer, epochs_reducer=bleu_epochs())
+
+    def test_declared_epochs_must_all_be_present(self):
+        with metric_backend("bleu"):
+            evaluator = get_bleu_evaluator()
+            log = repeated_log(MATCH, MISS)
+            log.eval.config.epochs = 3
+            with self.assertRaisesRegex(ValueError, "expected 3 epochs"):
+                evaluator.score_options(log, {})
+
+    def test_missing_epoch_count_is_inferred_across_samples(self):
+        with metric_backend("bleu"):
+            evaluator = get_bleu_evaluator()
+            log = repeated_log(MATCH, MISS)
+            log.eval.config.epochs = None
+            self.assertIn("epochs_reducer", evaluator.score_options(log, {}))
+            assert log.samples
+            log.samples.append(log.samples[0].model_copy(update={"id": 2}))
+            with self.assertRaisesRegex(ValueError, "Incomplete"):
+                evaluator.score_options(log, {})
+
+    def test_duplicate_epoch_cannot_replace_missing_generation(self):
+        with metric_backend("bleu"):
+            log = repeated_log(MATCH, MISS)
+            assert log.samples
+            log.samples[1].epoch = 1
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                get_bleu_evaluator().score_options(log, {})
+
+    def test_failed_or_empty_generation_logs_are_rejected(self):
+        with metric_backend("bleu"):
+            evaluator = get_bleu_evaluator()
+            log = repeated_log(MATCH, MISS)
+            assert log.samples
+            log.samples[1].error = EvalError(
+                message="failed", traceback="", traceback_ansi=""
+            )
+            with self.assertRaisesRegex(ValueError, "Failed BLEU generation"):
+                evaluator.score_options(log, {})
+            log.samples = []
+            with self.assertRaisesRegex(ValueError, "non-empty"):
+                evaluator.score_options(log, {})
