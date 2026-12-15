@@ -22,6 +22,9 @@ from evalsense.evaluation.metric_implementation import MetricImplementation
 from evalsense.utils.cache import CacheIdentityError, fingerprint
 
 
+_CORPUS_AGGREGATION = "pooled_epochs"
+
+
 class BleuPrecisionScoreCalculator(ScoreCalculator):
     """Legacy modified unigram precision calculator, without a brevity penalty.
 
@@ -362,13 +365,16 @@ def get_bleu_evaluator(
     bleu_calculator = BleuScoreCalculator()
 
     @metric(name=f"{name} (corpus)")
-    def bleu() -> MetricProtocol:
+    def bleu(*, aggregation: str = _CORPUS_AGGREGATION) -> MetricProtocol:
+        if aggregation != _CORPUS_AGGREGATION:
+            raise ValueError(f"Unsupported corpus BLEU aggregation {aggregation!r}.")
         return bleu_metric(implementation=bleu_calculator.implementation)
 
     use_corpus = metrics is None
     if metrics is None:
-        cache_parameters["corpus_aggregation"] = "pooled_epochs"
-        metrics = [bleu()]
+        cache_parameters["corpus_aggregation"] = _CORPUS_AGGREGATION
+        # Inspect persists explicit metric arguments in EvalMetric.params.
+        metrics = [bleu(aggregation=_CORPUS_AGGREGATION)]
 
     @scorer(name=scorer_name, metrics=metrics)
     def sentence_bleu_scorer() -> Scorer:
