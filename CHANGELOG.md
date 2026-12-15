@@ -28,6 +28,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Deliberate two-tier meta-evaluations report pairwise ordering accuracy, concordant/discordant counts and Wilson intervals on the mean-correlation scale. Ties remain explicit exclusions. Three-or-more-tier designs retain sample-level bootstrap intervals.
 
 ### Bug fixes
+- Reject incompatible categorical class mappings before casting and concatenating dataset splits. Dictionary loading preserves each split's original mappings.
 - Reject a successful evaluation if its generation was replaced or removed while scoring. Retain the attempted source for diagnosis and retry.
 - Mark previous successful evaluations as needing scoring after their generation is replaced. Preserve their source references and exclude them from successful result summaries.
 - Keep distinct generation attempts in separate evaluation logs, including byte-identical files in different attempt directories.
@@ -60,6 +61,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Show the standard evaluation summary in the web UI when logs contain aggregate metrics only. If correlations fail validation, keep the summary visible and report the reason.
 
 ### Documentation
+- Explain categorical split compatibility, separate mappings, exact class-name alignment and rerunning previously affected evaluations.
 - Explain generation source provenance, rerun and rescore behaviour, and refreshing evaluations whose saved source is missing or outdated.
 - Document the complete G-Eval integer-response contract, validation failures, cache migration and the remaining weighted-rating limitations.
 - Document the intended perturbation tiers and their stored IDs in the meta-evaluation notebook.

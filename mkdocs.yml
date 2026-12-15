@@ -70,6 +70,7 @@ markdown_extensions:
 nav:
   - Home: index.md
   - Result management: result-management.md
+  - Categorical dataset splits: categorical-dataset-splits.md
   - API Reference:
       - Datasets:
           - datasets: api-reference/datasets/base.md
