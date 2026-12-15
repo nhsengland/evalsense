@@ -19,6 +19,7 @@ from inspect_ai.solver import TaskState
 
 from evalsense.evaluation import Evaluator, ScoreCalculator
 from evalsense.evaluation.metric_implementation import MetricImplementation
+from evalsense.utils.cache import CacheIdentityError, fingerprint
 
 
 class BleuPrecisionScoreCalculator(ScoreCalculator):
@@ -243,6 +244,26 @@ def _epoch_count(log: EvalLog) -> int:
     return count
 
 
+def _supports_pooling(reducer: Any) -> bool:
+    if isinstance(reducer, list):
+        if len(reducer) != 1:
+            return False
+        reducer = reducer[0]
+    if isinstance(reducer, str):
+        return reducer in ("mean", "bleu_epochs")
+    if not callable(reducer):
+        return False
+    # Match registered parameters as well as names. A custom value conversion
+    # changes the sentence mean and must not silently become the default mean.
+    try:
+        return fingerprint(reducer) in {
+            fingerprint(mean_score()),
+            fingerprint(bleu_epochs()),
+        }
+    except CacheIdentityError:
+        return False
+
+
 class _CorpusBleuEvaluator(Evaluator):
     @override
     def score_options(self, log: EvalLog, options: dict[str, Any]) -> dict[str, Any]:
@@ -251,7 +272,7 @@ class _CorpusBleuEvaluator(Evaluator):
         requested = options.get("epochs_reducer")
         if requested is None:
             requested = log.eval.config.epochs_reducer
-        if requested not in (None, "mean", ["mean"], "bleu_epochs", ["bleu_epochs"]):
+        if requested is not None and not _supports_pooling(requested):
             raise ValueError(
                 "Corpus BLEU requires a single mean or bleu_epochs reducer."
             )

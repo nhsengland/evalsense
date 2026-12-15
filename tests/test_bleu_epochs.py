@@ -5,7 +5,7 @@ from typing import cast
 
 from inspect_ai import score
 from inspect_ai.log import EvalError, EvalLog
-from inspect_ai.scorer import Scorer
+from inspect_ai.scorer import Scorer, max_score, mean, mean_score
 
 from evalsense.evaluation.evaluators import bleu_epochs, get_bleu_evaluator
 from metric_fixtures import metric_backend
@@ -120,3 +120,64 @@ class BleuEpochTests(unittest.TestCase):
             log.samples = []
             with self.assertRaisesRegex(ValueError, "non-empty"):
                 evaluator.score_options(log, {})
+
+
+class BleuReducerTests(unittest.TestCase):
+    def test_explicit_reducer_takes_precedence_without_mutating_callers(self):
+        with metric_backend("bleu"):
+            evaluator = get_bleu_evaluator()
+            log = repeated_log(MATCH, MISS)
+            log.eval.config.epochs_reducer = ["max"]
+            for reducer in (
+                "mean",
+                ["mean"],
+                mean_score(),
+                [bleu_epochs()],
+                "bleu_epochs",
+            ):
+                options = {"epochs_reducer": reducer, "action": "overwrite"}
+                resolved = evaluator.score_options(log, options)
+                self.assertIs(options["epochs_reducer"], reducer)
+                self.assertEqual(resolved["action"], "overwrite")
+                result = score(log, cast(Scorer, evaluator.scorer), **resolved)
+                assert result.results
+                self.assertEqual(result.results.scores[0].reducer, "bleu_epochs")
+                self.assertEqual(log.eval.config.epochs_reducer, ["max"])
+
+    def test_rejects_incompatible_or_multiple_reducers(self):
+        with metric_backend("bleu"):
+            evaluator = get_bleu_evaluator()
+            log = repeated_log(MATCH, MISS)
+            for reducer in (
+                "median",
+                ["mean", "max"],
+                [],
+                max_score(),
+                lambda scores: scores[0],
+            ):
+                with (
+                    self.subTest(reducer=reducer),
+                    self.assertRaisesRegex(ValueError, "reducer"),
+                ):
+                    evaluator.score_options(log, {"epochs_reducer": reducer})
+            log.eval.config.epochs_reducer = ["max"]
+            with self.assertRaisesRegex(ValueError, "reducer"):
+                evaluator.score_options(log, {})
+
+    def test_custom_sentence_metrics_keep_their_reducer(self):
+        with metric_backend("bleu"):
+            evaluator = get_bleu_evaluator(metrics=[mean()])
+            log = repeated_log(MATCH, MISS)
+            options = evaluator.score_options(log, {"epochs_reducer": "max"})
+            result = score(log, cast(Scorer, evaluator.scorer), **options)
+            assert result.results
+            self.assertEqual(result.results.scores[0].metrics["mean"].value, 1.0)
+            self.assertEqual(result.results.scores[0].reducer, "max")
+
+    def test_single_epoch_keeps_original_options(self):
+        with metric_backend("bleu"):
+            options = {"epochs_reducer": "max"}
+            self.assertEqual(
+                get_bleu_evaluator().score_options(repeated_log(MATCH), options),
+                options,
+            )
