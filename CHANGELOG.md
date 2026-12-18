@@ -12,7 +12,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Built-in BLEU, ROUGE and BERTScore evaluations now have implementation-aware cache identities. Historical entries remain readable but are not reused. The standard analysers reject mixed or unrecorded implementations under the same labels; analyse legacy results separately.
 - The BLEU evaluator now records unsmoothed sentence BLEU-4 instead of unigram precision. The default scorer is `Sentence BLEU`; the aggregate is `<evaluator name> (corpus)`.
 
-  Re-score under a new evaluator name or in a fresh project; existing caches and notebook outputs are unchanged. Update result-column selectors. The legacy `BleuPrecisionScoreCalculator` remains available for direct unigram-precision callers. Corpus BLEU arithmetic is unchanged; repeated-epoch aggregation remains tracked separately in #69.
+  Re-score under a new evaluator name or in a fresh project; existing caches and notebook outputs are unchanged. Update result-column selectors. The legacy `BleuPrecisionScoreCalculator` remains available for direct unigram-precision callers.
 - BERTScore rejects inputs exceeding a declared tokenizer/model limit or whose length capability cannot be determined, rather than returning scores for truncated text. XLNet's explicit no-fixed-limit declaration is supported; finite tokenizer limits still apply.
 - Custom solvers, preprocessing functions, and sample mappers now require explicit cache versions. Existing name-only cache entries remain readable but are not reused.
 - Model configuration rejects inline credential fields, non-public headers, credential-bearing URLs and opaque objects. Configure provider authentication through environment variables or its credential chain. Use plain public configuration values.
@@ -28,6 +28,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Deliberate two-tier meta-evaluations report pairwise ordering accuracy, concordant/discordant counts and Wilson intervals on the mean-correlation scale. Ties remain explicit exclusions. Three-or-more-tier designs retain sample-level bootstrap intervals.
 
 ### Bug fixes
+- Corpus BLEU now pools prediction/reference pairs across all epochs (#69). The pipeline keeps the mean sentence score per sample. Direct Inspect callers scoring repeated generations should pass `epochs_reducer=bleu_epochs()`.
 - Reject a successful evaluation if its generation was replaced or removed while scoring. Retain the attempted source for diagnosis and retry.
 - Mark previous successful evaluations as needing scoring after their generation is replaced. Preserve their source references and exclude them from successful result summaries.
 - Keep distinct generation attempts in separate evaluation logs, including byte-identical files in different attempt directories.
@@ -60,6 +61,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Show the standard evaluation summary in the web UI when logs contain aggregate metrics only. If correlations fail validation, keep the summary visible and report the reason.
 
 ### Documentation
+- Explain how to score repeated generations with corpus BLEU and identify pooled results.
 - Explain generation source provenance, rerun and rescore behaviour, and refreshing evaluations whose saved source is missing or outdated.
 - Document the complete G-Eval integer-response contract, validation failures, cache migration and the remaining weighted-rating limitations.
 - Document the intended perturbation tiers and their stored IDs in the meta-evaluation notebook.

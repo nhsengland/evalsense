@@ -7,6 +7,19 @@ fingerprints of the solver configuration, preprocessing version, and sample fiel
 mapping. Evaluation records include the evaluator parameters and judge model
 configuration. Changing an evaluator does not invalidate reusable generations.
 
+## Corpus BLEU results
+
+The built-in corpus BLEU metric records `aggregation="pooled_epochs"` in
+its metric parameters. On repeated runs, the evaluation log also names the
+`bleu_epochs` reducer. The aggregation policy is part of the evaluation
+cache key. Existing generation logs remain reusable.
+
+Older repeated results may reflect only the first epoch. Recreate the BLEU
+evaluator and call `pipeline.evaluate()` on the original generations.
+Preserve old logs separately when comparing results across versions.
+See [Corpus BLEU across repeated generations](api-reference/evaluation/evaluators.md#corpus-bleu-across-repeated-generations)
+for the calculation and the direct Inspect example.
+
 ## Generation sources
 
 A configuration key can identify several attempts made with the same settings.
