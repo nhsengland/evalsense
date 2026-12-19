@@ -49,7 +49,9 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Resume interrupted downloads from the last written byte when the server confirms a matching strong ETag. Restart older partial downloads without a validator. Discard partial files that fail verification.
 - Pin Evaluate metric scripts to full commits, check their loaded content hashes (including cached fallbacks), and record Python/runtime package versions in scores and project records. BERTScore reloads and corpus BLEU use the same pinned definition.
 - Preserve integer counts in sparse summary tables and return identity columns when no aggregate metrics are available.
+- ROUGE now scores alternative answers separately and takes the best F-measure for each variant (#56). Recreate the evaluator to rescore existing generations.
 - Use all four modified n-gram precisions and the brevity penalty in BLEU sample-level analyses.
+- BERTScore now checks each accepted answer against the context limit and scores them as alternatives (#56).
 - Validate prediction and reference token lengths, including special tokens, before BERTScore embedding computation.
 - Reject duplicate summary cells, including repeated equal values.
 - Pair metric correlations by generation, source run, sample and epoch; reject duplicate observations, preserve scorer identities and report finite-pair counts.
