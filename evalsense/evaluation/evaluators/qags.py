@@ -30,6 +30,7 @@ logger = get_logger(__name__)
 
 
 QAGS_DERIVED_PROTOCOL = "evalsense.qags-derived.v2"
+QAGS_TERNARY_PROTOCOL = "evalsense.qags-derived.v3"
 
 
 class QagsValidationError(ValueError):
@@ -290,11 +291,10 @@ class QagsScoreCalculator(ScoreCalculator):
     binary. Errors are translated to QagsValidationError without echoing text.
 
     Ternary Accuracy is the fraction of equal labels, including unknown/unknown.
-    Such agreement is not factual evidence. Coverage and Groundedness are the
-    number of yes/yes matches divided by reference yes answers and prediction
-    yes answers, respectively, or zero when the corresponding denominator is
-    empty. These positive-answer ratios depend on question polarity and do not
-    measure all correctly preserved negative facts (see issue #57).
+    Coverage and Groundedness count both yes/yes and no/no matches. Coverage
+    divides by the number of yes or no answers from the reference, Groundedness
+    by the number from the prediction. Each returns zero for an empty
+    denominator. Unknown answers contribute only to Accuracy.
 
     Exact mode averages case-insensitive, whitespace-trimmed text matches;
     formatting wrappers are not stripped from free-text answers. Judge mode
@@ -308,9 +308,10 @@ class QagsScoreCalculator(ScoreCalculator):
     the affected evaluation as failed; other evaluations may continue. Report
     failures alongside completed scores.
 
-    Successful scores include ``evaluation_protocol="evalsense.qags-derived.v2"``,
-    comparison mode, question-weighting policy and invalid-answer policy. The
-    factory defaults to mean aggregation across document scores. Changing the
+    Score metadata records the protocol (``evalsense.qags-derived.v3`` for
+    ternary, ``evalsense.qags-derived.v2`` for exact and judge), comparison mode,
+    question weighting and invalid-answer policy. The factory defaults to
+    mean aggregation across document scores. Changing the
     validation or question set changes the evaluated protocol; regression tests
     check implementation behavior, not clinical validity.
     """
@@ -586,25 +587,20 @@ class QagsScoreCalculator(ScoreCalculator):
         prediction_answers = _parse_answers(raw_prediction_answers, "prediction")
         reference_answers = _parse_answers(raw_reference_answers, "reference")
 
-        ref_positive = sum([ra is True for ra in reference_answers])
-        pred_positive = sum([pa is True for pa in prediction_answers])
-        true_positive = sum(
-            [
-                pa == ra and ra is True
-                for pa, ra in zip(prediction_answers, reference_answers)
-            ]
+        # Unknown/unknown is label agreement but supplies no factual evidence.
+        reference_known = sum(answer is not None for answer in reference_answers)
+        prediction_known = sum(answer is not None for answer in prediction_answers)
+        known_matches = sum(
+            pa is not None and pa == ra
+            for pa, ra in zip(prediction_answers, reference_answers)
         )
         total_correct = sum(
-            [pa == ra for pa, ra in zip(prediction_answers, reference_answers)]
+            pa == ra for pa, ra in zip(prediction_answers, reference_answers)
         )
 
-        coverage = true_positive / ref_positive if ref_positive > 0 else 0.0
-        groundedness = true_positive / pred_positive if pred_positive > 0 else 0.0
-        accuracy = (
-            total_correct / len(prediction_answers)
-            if len(prediction_answers) > 0
-            else 0.0
-        )
+        coverage = known_matches / reference_known if reference_known else 0.0
+        groundedness = known_matches / prediction_known if prediction_known else 0.0
+        accuracy = total_correct / len(questions)
 
         explanation = "QAGS Evaluation Report\n\n\nMismatched Q&As\n"
         for i, (question, pa, ra) in enumerate(
@@ -628,8 +624,8 @@ class QagsScoreCalculator(ScoreCalculator):
             )
         explanation += (
             "\n\n"
-            + f"Coverage: {coverage:.2f} ({true_positive}/{ref_positive})\n"
-            + f"Groundedness: {groundedness:.2f} ({true_positive}/{pred_positive})\n"
+            + f"Coverage: {coverage:.2f} ({known_matches}/{reference_known})\n"
+            + f"Groundedness: {groundedness:.2f} ({known_matches}/{prediction_known})\n"
             + f"Accuracy: {accuracy:.2f} ({total_correct}/{len(prediction_answers)})"
         )
 
@@ -882,7 +878,11 @@ class QagsScoreCalculator(ScoreCalculator):
         """
 
         score_metadata: dict[str, Any] = {
-            "evaluation_protocol": QAGS_DERIVED_PROTOCOL,
+            "evaluation_protocol": (
+                QAGS_TERNARY_PROTOCOL
+                if self.config.answer_comparison_mode == "ternary"
+                else QAGS_DERIVED_PROTOCOL
+            ),
             "answer_comparison_mode": self.config.answer_comparison_mode,
             "question_weighting": "uniform_unique_questions",
             "invalid_answer_policy": "fail_sample",
@@ -1049,6 +1049,8 @@ def get_qags_evaluator(
         "config": {"implementation": type(config), "parameters": vars(config)},
         "metrics": metrics,
     }
+    if config.answer_comparison_mode == "ternary":
+        cache_parameters["evaluation_protocol"] = QAGS_TERNARY_PROTOCOL
     metric_name = f"{name} ({model_name or model_config.name})"
     return Evaluator(
         version=version,

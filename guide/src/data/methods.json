@@ -212,7 +212,7 @@
       { "id": "hallucination", "coverage": "Very Good" },
       { "id": "omissions", "coverage": "Very Good" }
     ],
-    "output_values": "Mean answer agreement between 0 and 1; higher values indicate more agreement. Ternary mode also reports coverage and groundedness based on matching yes answers. Scores depend on question wording, and matching unknowns do not establish factual support.",
+    "output_values": "Mean answer agreement between 0 and 1; higher values indicate more agreement. Ternary mode also reports coverage and groundedness based on matching yes or matching no answers. Scores depend on question wording, and matching unknowns do not establish factual support.",
     "advantages": [
       "Can help locate factual disagreements and missing information for review.",
       "Good interpretability due to question-answer format and ability to highlight mismatches in answers.",
