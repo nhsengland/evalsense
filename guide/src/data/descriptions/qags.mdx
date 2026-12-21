@@ -54,36 +54,30 @@ import LaTeX from "@site/src/components/LaTeX/LaTeX";
   Worked example with fixed QA answers
 </Typography>
 
-<Typography variant="body2">
-- **Reference Text**
-    - CHIEF COMPLAINT: Left wrist and hand pain with numbness and tingling, particularly at night.
-- **Evaluated Text**
-    - CHIEF COMPLAINT: Patient presents with numbness and tingling in the right hand and wrist, particularly at night, and reports experiencing these symptoms for several months.
-- **Questions**
-    - Q1: "Has the patient experienced left wrist and hand pain?"
-    - Q2: "Has the patient experienced numbness and tingling in the right hand and wrist?"
-    - Q3: "Does the numbness and tingling occur particularly at night?"
-    - Q4: "Has the patient experienced the symptoms for several months?"
-- **Answers**
-    - Has the patient experienced left wrist and hand pain?
-        - Reference text: ✅
-        - Evaluated text: ❌
-        - Match: ❌
-    - Has the patient experienced numbness and tingling in the right hand and wrist?
-        - Reference text: ❌
-        - Evaluated text: ✅
-        - Match: ❌
-    - Does the numbness and tingling occur particularly at night?
-        - Reference text: ✅
-        - Evaluated text: ✅
-        - Match: ✅
-    - Has the patient experienced the symptoms for several months?
-        - Reference text: ❓
-        - Evaluated text: ✅
-        - Match: ❌
-- **Evaluation Results**
-    - Accuracy: <LaTeX>{"\\frac{1}{4} = 0.25"}</LaTeX>
-    - Coverage: <LaTeX>{"\\frac{1}{3} \\approx 0.33"}</LaTeX>
-    - Groundedness: <LaTeX>{"\\frac{1}{4} = 0.25"}</LaTeX>
+<Typography variant="body2" gutterBottom>
+  Both texts say the door is closed. The evaluated text also says the light is
+  on. Neither mentions the gate.
+</Typography>
 
+<Typography variant="body2" component="div">
+  <ReactMarkdown>{`
+- **Is the door open?** Both texts answer no. This counts as a definite match.
+- **Is the light on?** The evaluated text answers yes and the reference answers unknown.
+- **Is the gate locked?** Both answers are unknown. This counts towards accuracy alone.
+  `}</ReactMarkdown>
+</Typography>
+
+<Typography variant="body2" gutterBottom>
+  The one definite reference answer matches, giving coverage of
+  {" "}<LaTeX>{"\\frac{1}{1} = 1"}</LaTeX>. One of the two definite answers
+  in the evaluated text matches, giving groundedness of
+  {" "}<LaTeX>{"\\frac{1}{2} = 0.5"}</LaTeX>. Two of the three answer pairs
+  agree, giving accuracy of <LaTeX>{"\\frac{2}{3} \\approx 0.67"}</LaTeX>.
+</Typography>
+
+<Typography variant="body2" gutterBottom>
+  Asking "Is the door closed?" instead gives two yes answers for the same
+  fact. All three scores stay the same. Earlier versions counted only matching
+  yes answers for coverage and groundedness. Rescore saved generations before
+  comparing runs across versions.
 </Typography>

@@ -2,6 +2,51 @@
 
 ::: evalsense.evaluation.evaluators
 
+## Ternary QAGS scores
+
+QAGS asks the same questions about the prediction and the reference. Each
+retained question has equal weight within a sample. Both "yes" and "no" are
+definite answers. A pair of definite answers matches when the two labels
+agree, including when both say "no".
+
+| Score | Numerator | Denominator |
+| --- | --- | --- |
+| Coverage | Matching definite pairs | Definite reference answers |
+| Groundedness | Matching definite pairs | Definite prediction answers |
+| Accuracy | All matching pairs, including unknown/unknown | All retained questions |
+
+An unanswered question on the prediction side reduces coverage if the reference
+has a definite answer. An unsupported detail in the prediction can reduce
+groundedness in the opposite direction. A contradiction reduces both scores.
+A ratio with no definite answers on its denominator side returns zero.
+An empty question set or a malformed answer raises `QagsValidationError`.
+
+For example, suppose both texts say the door is closed and only the prediction
+says the light is on. Assume the following answers.
+
+| Question | Prediction | Reference |
+| --- | --- | --- |
+| Is the door open? | No | No |
+| Is the light on? | Yes | Unknown |
+| Is the gate locked? | Unknown | Unknown |
+
+Coverage is 1/1, groundedness is 1/2 and accuracy is 2/3. Asking "Is the door
+closed?" instead gives two yes answers and leaves all three scores unchanged.
+This assumes consistent answers from the model. Changing the wording can still
+affect the questions or answers it generates.
+
+### Rescoring ternary evaluations
+
+Check `evaluation_protocol` in the score metadata. Earlier ternary scores
+counted only matching yes answers for coverage and groundedness. Keep those
+scores separate from `evalsense.qags-derived.v3` results.
+
+Recreate the evaluator with `get_qags_evaluator` and call `pipeline.evaluate()`
+on the saved generations. The new ternary cache key triggers fresh QAGS model
+calls without regenerating the text being evaluated. If you wrap a scorer in a
+custom evaluator, update its explicit cache version. Exact and judge modes
+retain the previous protocol.
+
 ## G-Eval rating responses
 
 EvalSense requires one complete non-negative decimal integer in the configured
