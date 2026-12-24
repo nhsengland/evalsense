@@ -11,6 +11,7 @@ from inspect_ai.scorer import (
 from inspect_ai.solver import TaskState
 
 from evalsense.evaluation import Evaluator, ScoreCalculator
+from evalsense.evaluation.evaluators._references import reference_input
 from evalsense.evaluation.metric_implementation import MetricImplementation
 
 
@@ -27,7 +28,7 @@ class RougeScoreCalculator(ScoreCalculator):
         *,
         prediction: str,
         input: str | None = None,
-        reference: str | None = None,
+        reference: str | list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         **kwargs: dict,
     ) -> Score:
@@ -37,7 +38,7 @@ class RougeScoreCalculator(ScoreCalculator):
         Args:
             prediction (str): The text of the prediction from the model.
             input (str, optional): The text of the input to the model. Ignored for ROUGE.
-            reference (str, optional): The text of the reference input to compare against.
+            reference (str | list[str], optional): One answer or a list of alternatives.
             metadata (dict[str, Any], optional): Additional metadata for the score.
                 Ignored for ROUGE.
 
@@ -47,11 +48,8 @@ class RougeScoreCalculator(ScoreCalculator):
         if reference is None:
             raise ValueError("Reference is required for computing ROUGE, but was None.")
 
-        predictions = [prediction]
-        references = [reference]
-
         result = self.rouge_module.compute(
-            predictions=predictions, references=references
+            predictions=[prediction], references=[reference_input(reference)]
         )
         return Score(
             value={
@@ -69,7 +67,7 @@ class RougeScoreCalculator(ScoreCalculator):
         *,
         prediction: str,
         input: str | None = None,
-        reference: str | None = None,
+        reference: str | list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         **kwargs: dict,
     ) -> Score:
@@ -79,7 +77,7 @@ class RougeScoreCalculator(ScoreCalculator):
         Args:
             prediction (str): The text of the prediction from the model.
             input (str, optional): The text of the input to the model. Ignored for ROUGE.
-            reference (str, optional): The text of the reference input to compare against.
+            reference (str | list[str], optional): One answer or a list of alternatives.
             metadata (dict[str, Any], optional): Additional metadata for the score.
                 Ignored for ROUGE.
 
@@ -104,7 +102,8 @@ def get_rouge_evaluator(
     version: str | None = None,
 ) -> Evaluator:
     """
-    Returns an evaluator for ROUGE scores.
+    Return a ROUGE evaluator. For alternative references, the backend selects
+    the highest F-measure independently for each ROUGE variant.
 
     Args:
         name (str): The name of the evaluator. Defaults to "ROUGE".
@@ -119,6 +118,7 @@ def get_rouge_evaluator(
     """
     cache_parameters = {
         "method": "rouge",
+        "reference_policy": "max_fmeasure_per_variant",
         "metrics": metrics,
     }
     if metrics is None:
@@ -136,7 +136,7 @@ def get_rouge_evaluator(
     def rouge_scorer() -> Scorer:
         async def score(state: TaskState, target: Target) -> Score:
             return await rouge_calculator.calculate_async(
-                prediction=state.output.completion, reference=target.text
+                prediction=state.output.completion, reference=list(target)
             )
 
         return score
