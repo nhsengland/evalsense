@@ -215,12 +215,38 @@ def _observations(score: Score) -> list[dict[str, Any]]:
     return [metadata]
 
 
+def _epoch_count(log: EvalLog) -> int:
+    """Require complete, equally weighted samples before Inspect groups them."""
+    if not log.samples:
+        raise ValueError("Corpus BLEU requires a non-empty generation log.")
+    count = log.eval.config.epochs
+    if count is None:
+        count = max(sample.epoch for sample in log.samples)
+    seen: dict[str, set[int]] = {}
+    for sample in log.samples:
+        epochs = seen.setdefault(str(sample.id), set())
+        if sample.error is not None:
+            raise ValueError(
+                f"Failed BLEU generation for sample {sample.id!r}, epoch {sample.epoch}."
+            )
+        if not 1 <= sample.epoch <= count or sample.epoch in epochs:
+            raise ValueError(
+                f"Invalid or duplicate BLEU epoch {sample.epoch} for sample {sample.id!r}."
+            )
+        epochs.add(sample.epoch)
+    for sample_id, epochs in seen.items():
+        if len(epochs) != count:
+            raise ValueError(
+                f"Incomplete BLEU sample {sample_id!r}: expected {count} epochs, "
+                f"found {len(epochs)}."
+            )
+    return count
+
+
 class _CorpusBleuEvaluator(Evaluator):
     @override
     def score_options(self, log: EvalLog, options: dict[str, Any]) -> dict[str, Any]:
-        if (log.eval.config.epochs or 1) == 1 and all(
-            sample.epoch == 1 for sample in log.samples or []
-        ):
+        if _epoch_count(log) == 1:
             return options
         requested = options.get("epochs_reducer")
         if requested is None:
