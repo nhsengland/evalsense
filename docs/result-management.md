@@ -45,6 +45,75 @@ and before accepting a successful score. Large logs and multiple evaluators add
 file-reading work. The digest does not establish whether the model output or
 experimental design is correct.
 
+## Untracked logs
+
+Opening an existing project with `Project(name)` reads its metadata and leaves
+generation and evaluation logs in place. A run can write a valid log before its
+metadata update is interrupted. Such a file remains available after reopening,
+even if it is incomplete or unreadable. Opening the project does not register,
+move or delete it.
+
+Use the path inventory to inspect untracked files without parsing their contents.
+
+```python
+from evalsense.workflow import Project
+
+project = Project("existing-project")
+for path in project.get_untracked_log_paths("generation"):
+    print(path)
+for path in project.get_untracked_log_paths("evaluation"):
+    print(path)
+```
+
+The inventory returns sorted `Path` objects for JSON and `.eval` files, including
+nested generation-attempt directories. It ignores symbolic links and non-files.
+It excludes files referenced by either record map, including
+`source_generation.log_location`. Aliases identifying the same file are protected
+too. Filesystem errors that prevent reference checks also keep candidate files
+out of the inventory.
+
+An untracked path does not prove that the log is complete or belongs to a
+particular experiment. Inspect a candidate with `inspect_ai.log.read_eval_log`
+and verify its task, generation identity and contents before deliberately
+registering it through `project.update_record`. Untracked logs stay outside
+`get_logs` and recorded result summaries until registered. There is no automatic
+selection between competing logs or reconstruction of project metadata.
+
+The compatibility method `project.get_incomplete_logs(type)` reads the untracked
+files and returns their `EvalLog` objects. Its name does not imply a failed or
+unfinished status: successful logs can appear too. It raises if a file cannot be
+read. Use `get_untracked_log_paths` when working with partial or corrupt files.
+
+### Explicit cleanup
+
+`project.cleanup_incomplete_logs()` is a destructive, explicit operation.
+It reads each candidate completely before deciding whether to remove it.
+
+| File condition | Cleanup behaviour |
+| --- | --- |
+| Untracked, readable `error` or `cancelled` log | Delete the file. |
+| `success` or `started` log | Preserve the file. |
+| Malformed or unreadable log | Preserve it and log a warning. |
+| Direct record reference or generation-source reference | Preserve the file, regardless of status. |
+| Reference identity cannot be verified | Preserve candidate files. |
+| Symbolic link, directory or unsupported file format | Leave it untouched. |
+
+Failed and cancelled logs can still contain useful partial samples. Inspect and
+back up any evidence you need before cleanup. Stop all project writers, reopen
+the project to load its latest metadata, and inspect its untracked paths before
+making an explicit cleanup call.
+
+```python
+# After stopping writers and reviewing the files:
+project = Project("existing-project")
+project.cleanup_incomplete_logs()
+```
+
+Cleanup does not rewrite metadata, register recovered runs or remove attempt
+directories. It reloads metadata under the project lock and rechecks references
+before deleting each file. External file edits and Inspect log writes can still
+change a file during cleanup. See [Concurrent project access](#concurrent-project-access).
+
 ## Rerunning experiments
 
 Choose the operation that matches the intended work.
@@ -73,11 +142,90 @@ must be retained.
 
 Before recording scoring success, the pipeline checks the generation source
 again. If it has been removed or changed, the evaluation is recorded as an error.
-Call `pipeline.evaluate()` again to score the latest successful generation.
-This check does not provide full cross-process transaction guarantees, tracked
-in [#61](https://github.com/nhsengland/evalsense/issues/61), or address retention
-of earlier generation artifacts after a failed rerun, tracked in
-[#62](https://github.com/nhsengland/evalsense/issues/62).
+The metadata commit also checks the source while holding the project lock. A
+change between those checks raises `ProjectConflictError` and leaves the latest
+registration intact. Inspect the current records before rerunning evaluation.
+Retention of earlier generation artifacts after a failed rerun remains tracked
+in [#62](https://github.com/nhsengland/evalsense/issues/62).
+
+## Concurrent project access
+
+Separate `Project` instances can register different generation or evaluation
+keys without erasing each other's updates. Each metadata transaction acquires
+the project's file lock, reloads `metadata.json`, applies its changes and replaces
+the file atomically. The complete replacement is written and flushed before
+publication. A failed write leaves the previous metadata and its referenced
+logs intact. Superseded logs are removed only after a successful commit and only
+when no current direct or generation-source reference protects them. A deletion
+failure is reported as a warning; the committed registration remains valid.
+
+Record removal, missing-log pruning and evaluation initialisation use the same
+transaction. Initialising an evaluation may refresh its generation copy;
+an existing destination is preserved until the replacement metadata is committed.
+Creating, resetting and removing a project also use its lock. Lock files live in
+`.project-locks` alongside the project directories and remain after project
+removal so later operations use the same lock. EvalSense requires
+`filelock>=3.30.0` and requests
+[persistent native lock files](https://py-filelock.readthedocs.io/en/stable/how-to.html#keep-the-lock-file-on-release).
+Storage without native file-lock support is rejected. Do not delete lock files
+while project operations may be running. The file-lock wait has a 30-second
+timeout and raises `filelock.Timeout`.
+
+### Handling conflicting records
+
+An update or removal raises `ProjectConflictError` if another operation changed
+the same key since this instance last observed it. Identical result values still
+count as separate updates. Deletion revisions are retained, so deleting and
+recreating a record cannot hide a conflict.
+
+`get_record(key)` reads and acknowledges the current revision of that key.
+Reading or changing another key does not acknowledge this one. After a conflict,
+inspect the latest result and decide whether replacement or a fresh run is
+appropriate. Do not retry automatically with an older computed result.
+
+```python
+from evalsense.workflow import ProjectConflictError
+
+try:
+    project.update_record(record_key, result)
+except ProjectConflictError:
+    current = project.get_record(record_key)
+    print("The saved result changed:", current)
+    # Decide whether a new run or a deliberate replacement is appropriate.
+```
+
+`update_record()` returns the committed revision. Code that performs longer work
+can retain this integer and pass it as `expected_revision` on its completion
+update. That expectation remains fixed even if the instance reads the key again.
+The pipeline uses this mechanism for generation and scoring, including failures
+and retries, and validates the generation source again when committing a
+successful evaluation.
+
+`project.records` is the instance's last loaded snapshot. `get_logs()` refreshes
+that snapshot without acknowledging each record for replacement. Modify records
+through `update_record()` and `remove_record()`; editing the dictionaries and
+calling the private `_save()` method is unsupported.
+
+### Project lifetime and storage
+
+New projects have an identity that changes on reset or recreation. An instance
+from the previous project cannot write into or remove its replacement. Reopen
+the project after a reset. Whole-project removal also refuses an instance that
+has not observed newer committed metadata.
+
+Older metadata remains readable without a metadata rewrite. Missing revision
+fields are introduced on the next successful update; existing records are
+preserved. All concurrent writers must use an EvalSense version with this
+transaction support. Older writers can discard the new fields and do not
+participate in locking.
+
+Use storage that supports file locking and atomic replacement within a directory.
+The transaction covers metadata and coordinated project log removal. Model calls
+and Inspect log writes take place outside it. Run at most one active operation
+for a given experiment key: a rejected metadata update cannot undo competing
+writes to the same log file. Stop generation and scoring before deliberate log
+cleanup. The lock does not coordinate external file edits or provide a distributed
+transaction across machines, object stores or model services.
 
 ## Versioning custom code
 

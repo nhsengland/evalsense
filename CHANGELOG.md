@@ -7,6 +7,8 @@ Instructions on how to update this Changelog are available in the `Updating the 
 ## Unreleased
 
 ### Breaking changes
+- G-Eval now requires a complete integer response within its rating scale before weighting. G-Eval and QAGS record a new judge-input protocol in cache identities; use fresh evaluation identities when comparing results and retain historical logs.
+- Concurrent updates or removals of the same project record now raise `ProjectConflictError` instead of silently replacing newer metadata. Reset projects require fresh instances. Use public mutation methods and updated writers throughout a shared project.
 - QAGS keeps its public name while changing answer validation and generated-question handling. Malformed answers, empty question sets and incomplete answer batches now raise `QagsValidationError` rather than producing scores; duplicate generated questions count once. Existing scores are not directly comparable: use a new evaluator version or name, or a fresh project, and preserve historical logs.
 
 - Built-in BLEU, ROUGE and BERTScore evaluations now have implementation-aware cache identities. Historical entries remain readable but are not reused. The standard analysers reject mixed or unrecorded implementations under the same labels; analyse legacy results separately.
@@ -20,6 +22,8 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Per-sample BERTScore now rejects `idf=True` and IDF dictionaries. Only `idf=False` is supported by the current backend.
 
 ### Enhancements
+- G-Eval accepts an optional caller-defined system prompt alongside its user template. QAGS prompt builders may return a pair of caller-defined messages, and can be passed through QagsPromptConfig. Both evaluators accept optional custom input-screening functions and provide an opt-in instruction-phrase screen. Existing single-message prompts remain supported.
+- Add read-only discovery of untracked JSON and Inspect log paths, including nested generation attempts.
 - Record the source generation log path and SHA256 in evaluation results, including failed scores. Older metadata remains readable.
 - Record the G-Eval integer-response protocol in score metadata and evaluator cache identities so new evaluations do not reuse scores parsed under the previous policy.
 - Show the dataset version and optional experiment name next to the generation ID in summary tables.
@@ -29,6 +33,13 @@ Instructions on how to update this Changelog are available in the `Updating the 
 
 ### Bug fixes
 - Corpus BLEU now pools prediction/reference pairs across all epochs (#69). The pipeline keeps the mean sentence score per sample. Direct Inspect callers scoring repeated generations should pass `epochs_reducer=bleu_epochs()`.
+- Reject incompatible categorical class mappings before casting and concatenating dataset splits. Dictionary loading preserves each split's original mappings.
+- Protect generation logs referenced only by evaluation provenance during untracked-log inspection and explicit cleanup.
+- Limit explicit untracked-log cleanup to readable error or cancelled logs inside the project. Preserve successful, started and unreadable files, and ignore symbolic links.
+- Preserve unregistered generation and evaluation logs when opening a project. Loading no longer deletes files that may be recoverable after an interrupted run.
+- Preserve unrelated registrations from concurrent project instances with locked reload-modify-commit transactions, per-record revisions and atomic metadata replacement.
+- Keep referenced logs until metadata commits, protect current generation-source references, and avoid replacing existing score files during a failed evaluation refresh.
+- Retain pipeline revision expectations across model execution, scoring, retries and failures, and recheck generation provenance during the final evaluation commit.
 - Reject a successful evaluation if its generation was replaced or removed while scoring. Retain the attempted source for diagnosis and retry.
 - Mark previous successful evaluations as needing scoring after their generation is replaced. Preserve their source references and exclude them from successful result summaries.
 - Keep distinct generation attempts in separate evaluation logs, including byte-identical files in different attempt directories.
@@ -62,6 +73,8 @@ Instructions on how to update this Changelog are available in the `Updating the 
 
 ### Documentation
 - Explain how to score repeated generations with corpus BLEU and identify pooled results.
+- Explain preserved untracked logs, read-only inspection, deliberate recovery and the safeguards and limits of explicit cleanup.
+- Explain project conflict handling, revision expectations, legacy metadata, lifecycle checks and the limits of metadata transactions.
 - Explain generation source provenance, rerun and rescore behaviour, and refreshing evaluations whose saved source is missing or outdated.
 - Document the complete G-Eval integer-response contract, validation failures, cache migration and the remaining weighted-rating limitations.
 - Document the intended perturbation tiers and their stored IDs in the meta-evaluation notebook.
