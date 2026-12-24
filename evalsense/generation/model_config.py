@@ -97,6 +97,10 @@ class ModelConfig:
 
     def validate(self) -> None:
         """Check serialisable settings without echoing rejected keys or values."""
+        self._validate_and_resolve_generation_args()
+
+    def _validate_and_resolve_generation_args(self) -> dict[str, Any]:
+        """Validate public options and return the settings used at model load."""
         if type(self.model_args) is not dict or type(self.generation_args) is not dict:
             raise ModelCredentialError(
                 "Model and generation arguments must be dictionaries of public options."
@@ -104,11 +108,27 @@ class ModelConfig:
         validate_public_config(self.name)
         validate_public_config(self.model_args)
         validate_public_config(self.generation_args)
+        requested = dict(self.generation_args)
         if isinstance(self.model, Model):
             validate_public_config(self.model.model_args)
-            validate_public_config(dict(self.model.config))
+            settings = dict(self.model.config)
+            validate_public_config(settings)
             validate_public_config(getattr(self.model, "_explicit_base_url", None))
             validate_public_config(getattr(self.model.api, "base_url", None))
+
+            # Pipeline reuses this instance. Only a model name goes through
+            # get_model with a new GenerateConfig.
+            if any(
+                key not in settings or settings[key] != value
+                for key, value in requested.items()
+            ):
+                raise ValueError(
+                    "generation_args must match the supplied Inspect model. "
+                    "Configure the model first or pass a model name to apply overrides."
+                )
+            return {key: value for key, value in settings.items() if value is not None}
+
+        return requested
 
     @property
     def name(self) -> str:
@@ -120,7 +140,7 @@ class ModelConfig:
     @property
     def record(self) -> ModelRecord:
         """Returns a record of the model configuration."""
-        self.validate()
+        generation_args = self._validate_and_resolve_generation_args()
         # Remove arguments not directly affecting the used model or generation
         # procedure, so that we can match equivalent records.
         filtered_model_args = {
@@ -129,9 +149,7 @@ class ModelConfig:
             if k not in {"device", "gpu_memory_utilization", "download_dir"}
         }
         filtered_generation_args = {
-            k: v
-            for k, v in self.generation_args.items()
-            if k not in {"max_connections"}
+            k: v for k, v in generation_args.items() if k not in {"max_connections"}
         }
 
         return ModelRecord(

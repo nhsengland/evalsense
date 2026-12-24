@@ -7,6 +7,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 ## Unreleased
 
 ### Breaking changes
+- `ModelConfig` records the generation settings of a supplied Inspect model and rejects conflicting `generation_args`. Configure the model before passing it, or pass its name to apply overrides. For older runs with supplied models, verify the original logs and use a fresh project to avoid reusing inaccurate records.
 - G-Eval now requires a complete integer response within its rating scale before weighting. G-Eval and QAGS record a new judge-input protocol in cache identities; use fresh evaluation identities when comparing results and retain historical logs.
 - Concurrent updates or removals of the same project record now raise `ProjectConflictError` instead of silently replacing newer metadata. Reset projects require fresh instances. Use public mutation methods and updated writers throughout a shared project.
 - QAGS keeps its public name while changing answer validation and generated-question handling. Malformed answers, empty question sets and incomplete answer batches now raise `QagsValidationError` rather than producing scores; duplicate generated questions count once. Existing scores are not directly comparable: use a new evaluator version or name, or a fresh project, and preserve historical logs.
