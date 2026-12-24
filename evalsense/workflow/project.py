@@ -265,7 +265,7 @@ class Project:
             for record in self._pending_log_removals:
                 try:
                     self._remove_log_file(record)
-                except OSError as exc:
+                except (OSError, RuntimeError, ValueError) as exc:
                     logger.warning(
                         f"Metadata saved, but an obsolete log could not be removed: {exc}"
                     )
@@ -323,13 +323,8 @@ class Project:
         if record is None or record.log_location is None:
             return
         log_path = Path(record.log_location)
-        for records in (self.records.generation, self.records.evaluation):
-            if any(
-                other.log_location and Path(other.log_location).resolve() == log_path.resolve()
-                for other in records.values()
-            ):
-                return
-        log_path.unlink(missing_ok=True)
+        if not self._is_referenced_log_path(log_path):
+            log_path.unlink(missing_ok=True)
 
     def update_record(
         self,
@@ -530,6 +525,12 @@ class Project:
                     f"{log_time}_evaluation-{fingerprint(record_key)}_"
                     f"{source_id}{log_path.suffix}"
                 )
+                if new_log_path.exists():
+                    # A previous score or interrupted copy may already own this path.
+                    # Preserve it if publishing the refreshed metadata later fails.
+                    new_log_path = new_log_path.with_name(
+                        f"{new_log_path.stem}_{uuid4().hex}{new_log_path.suffix}"
+                    )
                 self._copy_generation_log(source, new_log_path)
                 new_record = ResultRecord(
                     log_location=str(new_log_path),
@@ -787,22 +788,23 @@ class Project:
         Returns:
             list[Path]: Sorted paths of unreferenced JSON and Inspect log files.
         """
-        if type == "generation":
-            log_path = self.generation_log_path
-        elif type == "evaluation":
-            log_path = self.evaluation_log_path
-        else:
-            raise ValueError(f"Invalid log type: {type}")
+        with self._transaction():
+            if type == "generation":
+                log_path = self.generation_log_path
+            elif type == "evaluation":
+                log_path = self.evaluation_log_path
+            else:
+                raise ValueError(f"Invalid log type: {type}")
 
-        if self.project_path.is_symlink() or log_path.is_symlink():
-            return []
-        known_logs = self._referenced_log_paths()
-        return sorted(
-            path
-            for path in log_path.rglob("*")
-            if self._is_project_log_path(path)
-            and not self._is_referenced_log_path(path, known_logs)
-        )
+            if self.project_path.is_symlink() or log_path.is_symlink():
+                return []
+            known_logs = self._referenced_log_paths()
+            return sorted(
+                path
+                for path in log_path.rglob("*")
+                if self._is_project_log_path(path)
+                and not self._is_referenced_log_path(path, known_logs)
+            )
 
     def get_incomplete_logs(
         self,
@@ -820,9 +822,10 @@ class Project:
         Returns:
             list[EvalLog]: Untracked logs in path order.
         """
-        return [
-            read_eval_log(str(path)) for path in self.get_untracked_log_paths(type)
-        ]
+        with self._transaction():
+            return [
+                read_eval_log(str(path)) for path in self.get_untracked_log_paths(type)
+            ]
 
     def cleanup_incomplete_logs(self) -> None:
         """Explicitly remove readable, untracked error and cancelled logs.
@@ -832,21 +835,22 @@ class Project:
         Inspect the untracked paths and stop project writers before calling this
         destructive operation. Failed runs can still contain useful partial data.
         """
-        for type in ("generation", "evaluation"):
-            for path in self.get_untracked_log_paths(type):
-                try:
-                    log = read_eval_log(str(path))
-                except Exception as exc:
-                    logger.warning(f"Preserving unreadable untracked log {path}: {exc}")
-                    continue
-                if log.status not in {"error", "cancelled"}:
-                    continue
-                if (
-                    not self._is_project_log_path(path)
-                    or self._is_referenced_log_path(path)
-                ):
-                    continue
-                try:
-                    path.unlink()
-                except OSError as exc:
-                    logger.warning(f"Could not remove untracked log {path}: {exc}")
+        with self._transaction():
+            for type in ("generation", "evaluation"):
+                for path in self.get_untracked_log_paths(type):
+                    try:
+                        log = read_eval_log(str(path))
+                    except Exception as exc:
+                        logger.warning(f"Preserving unreadable untracked log {path}: {exc}")
+                        continue
+                    if log.status not in {"error", "cancelled"}:
+                        continue
+                    if (
+                        not self._is_project_log_path(path)
+                        or self._is_referenced_log_path(path)
+                    ):
+                        continue
+                    try:
+                        path.unlink()
+                    except OSError as exc:
+                        logger.warning(f"Could not remove untracked log {path}: {exc}")
