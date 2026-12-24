@@ -32,6 +32,76 @@ and before accepting a successful score. Large logs and multiple evaluators add
 file-reading work. The digest does not establish whether the model output or
 experimental design is correct.
 
+## Untracked logs
+
+Opening an existing project with `Project(name)` reads its metadata and leaves
+generation and evaluation logs in place. A run can write a valid log before its
+metadata update is interrupted. Such a file remains available after reopening,
+even if it is incomplete or unreadable. Opening the project does not register,
+move or delete it.
+
+Use the path inventory to inspect untracked files without parsing their contents.
+
+```python
+from evalsense.workflow import Project
+
+project = Project("existing-project")
+for path in project.get_untracked_log_paths("generation"):
+    print(path)
+for path in project.get_untracked_log_paths("evaluation"):
+    print(path)
+```
+
+The inventory returns sorted `Path` objects for JSON and `.eval` files, including
+nested generation-attempt directories. It ignores symbolic links and non-files.
+It excludes files referenced by either record map, including
+`source_generation.log_location`. Aliases identifying the same file are protected
+too. Filesystem errors that prevent reference checks also keep candidate files
+out of the inventory.
+
+An untracked path does not prove that the log is complete or belongs to a
+particular experiment. Inspect a candidate with `inspect_ai.log.read_eval_log`
+and verify its task, generation identity and contents before deliberately
+registering it through `project.update_record`. Untracked logs stay outside
+`get_logs` and recorded result summaries until registered. There is no automatic
+selection between competing logs or reconstruction of project metadata.
+
+The compatibility method `project.get_incomplete_logs(type)` reads the untracked
+files and returns their `EvalLog` objects. Its name does not imply a failed or
+unfinished status: successful logs can appear too. It raises if a file cannot be
+read. Use `get_untracked_log_paths` when working with partial or corrupt files.
+
+### Explicit cleanup
+
+`project.cleanup_incomplete_logs()` is a destructive, explicit operation.
+It reads each candidate completely before deciding whether to remove it.
+
+| File condition | Cleanup behaviour |
+| --- | --- |
+| Untracked, readable `error` or `cancelled` log | Delete the file. |
+| `success` or `started` log | Preserve the file. |
+| Malformed or unreadable log | Preserve it and log a warning. |
+| Direct record reference or generation-source reference | Preserve the file, regardless of status. |
+| Reference identity cannot be verified | Preserve candidate files. |
+| Symbolic link, directory or unsupported file format | Leave it untouched. |
+
+Failed and cancelled logs can still contain useful partial samples. Inspect and
+back up any evidence you need before cleanup. Stop all project writers, reopen
+the project to load its latest metadata, and inspect its untracked paths before
+making an explicit cleanup call.
+
+```python
+# After stopping writers and reviewing the files:
+project = Project("existing-project")
+project.cleanup_incomplete_logs()
+```
+
+Cleanup does not rewrite metadata, register recovered runs or remove attempt
+directories. It checks references in the loaded project and rechecks each file
+before deletion. Concurrent writers can still change files after those checks;
+cross-process transaction guarantees remain tracked in
+[#61](https://github.com/nhsengland/evalsense/issues/61).
+
 ## Rerunning experiments
 
 Choose the operation that matches the intended work.
