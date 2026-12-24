@@ -18,11 +18,20 @@ from inspect_ai.scorer import (
 from inspect_ai.solver import TaskState
 
 from evalsense.evaluation import Evaluator, ScoreCalculator
+from evalsense.evaluation.evaluators._references import reference_input
 from evalsense.evaluation.metric_implementation import MetricImplementation
 from evalsense.utils.cache import CacheIdentityError, fingerprint
 
 
 _CORPUS_AGGREGATION = "pooled_epochs"
+
+
+def _bleu_reference(reference: str | list[str] | None) -> str | list[str]:
+    if reference is not None:
+        answers = reference_input(reference)
+        if isinstance(answers, list) or answers.strip():
+            return answers
+    raise ValueError("BLEU requires non-empty reference text.")
 
 
 class BleuPrecisionScoreCalculator(ScoreCalculator):
@@ -42,7 +51,7 @@ class BleuPrecisionScoreCalculator(ScoreCalculator):
         *,
         prediction: str,
         input: str | None = None,
-        reference: str | None = None,
+        reference: str | list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         **kwargs,
     ) -> Score:
@@ -52,7 +61,7 @@ class BleuPrecisionScoreCalculator(ScoreCalculator):
         Args:
             prediction (str): The text of the prediction from the model.
             input (str, optional): The text of the input to the model. Ignored for BLEU.
-            reference (str, optional): The text of the reference input to compare against.
+            reference (str | list[str], optional): One answer or a list of alternatives.
             metadata (dict[str, Any], optional): Additional metadata for the score.
                 Ignored for BLEU.
 
@@ -64,6 +73,7 @@ class BleuPrecisionScoreCalculator(ScoreCalculator):
                 "Reference is required for computing BLEU precision, but was None."
             )
 
+        reference = _bleu_reference(reference)
         predictions = [prediction]
         references = [reference]
 
@@ -86,7 +96,7 @@ class BleuPrecisionScoreCalculator(ScoreCalculator):
         *,
         prediction: str,
         input: str | None = None,
-        reference: str | None = None,
+        reference: str | list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         **kwargs,
     ) -> Score:
@@ -96,7 +106,7 @@ class BleuPrecisionScoreCalculator(ScoreCalculator):
         Args:
             prediction (str): The text of the prediction from the model.
             input (str, optional): The text of the input to the model. Ignored for BLEU.
-            reference (str, optional): The text of the reference input to compare against.
+            reference (str | list[str], optional): One answer or a list of alternatives.
             metadata (dict[str, Any], optional): Additional metadata for the score.
                 Ignored for BLEU.
 
@@ -113,7 +123,7 @@ class BleuPrecisionScoreCalculator(ScoreCalculator):
 
 
 class BleuScoreCalculator(BleuPrecisionScoreCalculator):
-    """Unsmoothed sentence BLEU-4 for one complete prediction/reference pair.
+    """Unsmoothed sentence BLEU-4 for one prediction and its valid references.
 
     Uses Evaluate's BLEU backend and its default case-sensitive 13a tokenizer,
     uniform weights over n-gram orders 1 through 4, and the brevity penalty.
@@ -133,16 +143,16 @@ class BleuScoreCalculator(BleuPrecisionScoreCalculator):
         *,
         prediction: str,
         input: str | None = None,
-        reference: str | None = None,
+        reference: str | list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         **kwargs,
     ) -> Score:
-        """Compute the backend's BLEU-4 value for a single text pair.
+        """Compute BLEU-4 against one or more reference answers.
 
         Args:
             prediction (str): Complete generated text.
             input (str | None): Unused source text.
-            reference (str | None): Required reference text.
+            reference (str | list[str] | None): One answer or a list of alternatives.
             metadata (dict[str, Any] | None): Unused sample metadata.
             **kwargs (Any): Unused arguments accepted by ScoreCalculator.
 
@@ -153,10 +163,9 @@ class BleuScoreCalculator(BleuPrecisionScoreCalculator):
             ValueError: If a reference is missing or either text is blank.
                 Backend errors propagate; no fallback score is returned.
         """
-        if reference is None or not reference.strip() or not prediction.strip():
-            raise ValueError(
-                "Sentence BLEU requires non-empty prediction and reference texts."
-            )
+        reference = _bleu_reference(reference)
+        if not prediction.strip():
+            raise ValueError("Sentence BLEU requires non-empty prediction text.")
         result = self.bleu_module.compute(
             predictions=[prediction], references=[reference], max_order=4, smooth=False
         )
@@ -317,14 +326,17 @@ def bleu_metric(
                 "Corpus BLEU requires scores from the same recorded metric implementation."
             )
         for obs in observations:
-            for key in ("prediction", "reference"):
-                text = obs.get(key)
-                if not isinstance(text, str) or not text.strip():
-                    raise ValueError(f"Corpus BLEU requires non-empty {key} text.")
+            text = obs.get("prediction")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("Corpus BLEU requires non-empty prediction text.")
 
-        bleu_module = implementation.load()
         predictions = [obs["prediction"] for obs in observations]
-        references = [obs["reference"] for obs in observations]
+        references = [_bleu_reference(obs.get("reference")) for obs in observations]
+        # Evaluate selects one input schema for the entire batch. Keep all
+        # alternatives grouped with their prediction in a mixed corpus.
+        if any(isinstance(ref, list) for ref in references):
+            references = [[ref] if isinstance(ref, str) else ref for ref in references]
+        bleu_module = implementation.load()
         result = bleu_module.compute(
             predictions=predictions, references=references, max_order=4, smooth=False
         )
@@ -370,6 +382,7 @@ def get_bleu_evaluator(
     """
     cache_parameters = {
         "method": "bleu",
+        "reference_policy": "multi_reference_bleu",
         "scorer_name": scorer_name,
         "metrics": metrics,
     }
@@ -392,7 +405,7 @@ def get_bleu_evaluator(
     def sentence_bleu_scorer() -> Scorer:
         async def score(state: TaskState, target: Target):
             result = await bleu_calculator.calculate_async(
-                prediction=state.output.completion, reference=target.text
+                prediction=state.output.completion, reference=list(target)
             )
             if use_corpus:
                 assert result.metadata is not None
