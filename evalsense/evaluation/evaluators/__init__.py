@@ -6,6 +6,7 @@ from evalsense.evaluation.evaluators.bertscore import (
 from evalsense.evaluation.evaluators.bleu import (
     BleuPrecisionScoreCalculator,
     BleuScoreCalculator,
+    bleu_epochs,
     bleu_metric,
     get_bleu_evaluator,
 )
@@ -33,6 +34,7 @@ __all__ = [
     "get_bertscore_evaluator",
     "BleuPrecisionScoreCalculator",
     "BleuScoreCalculator",
+    "bleu_epochs",
     "bleu_metric",
     "get_bleu_evaluator",
     "GEvalScoreCalculator",

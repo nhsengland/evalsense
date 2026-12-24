@@ -479,7 +479,7 @@ class Pipeline:
                     log=init_score_log,
                     scorers=scorer,
                     action="overwrite",
-                    **(score_kwargs or dict()),
+                    **evaluator.score_options(init_score_log, score_kwargs or {}),
                 )
             except ProjectConflictError:
                 raise
