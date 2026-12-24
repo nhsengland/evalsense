@@ -91,11 +91,11 @@ def _encoded_length(tokenizer: Any, text: str) -> int:
 
 
 def _validate_pairwise_idf(idf: bool) -> None:
-    """Do not estimate corpus weights from the single pair supplied to compute."""
+    """Do not estimate corpus weights from the single sample supplied to compute."""
     if idf is not False:
         raise ValueError(
             "BERTScore IDF weighting requires a reference corpus. "
-            "This evaluator scores one pair at a time and supports only idf=False. "
+            "This evaluator scores one sample at a time and supports only idf=False. "
             "Automatic IDF and precomputed IDF dictionaries are not supported "
             "by this backend; use a corpus-aware BERTScore scorer for IDF weighting."
         )
@@ -128,7 +128,7 @@ class BertScoreCalculator(ScoreCalculator):
     chunk scores. Increasing batch_size does not extend the context limit.
 
     This per-sample implementation rejects IDF weighting because corpus
-    weights cannot be estimated from a single reference. Only idf=False
+    weights cannot be estimated from one sample. Only idf=False
     is supported.
     """
 

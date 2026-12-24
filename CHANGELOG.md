@@ -79,6 +79,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Explain preserved untracked logs, read-only inspection, deliberate recovery and the safeguards and limits of explicit cleanup.
 - Explain project conflict handling, revision expectations, legacy metadata, lifecycle checks and the limits of metadata transactions.
 - Explain generation source provenance, rerun and rescore behaviour, and refreshing evaluations whose saved source is missing or outdated.
+- Explain how ROUGE, BLEU and BERTScore handle alternative answers and how to rescore saved generations (#56).
 - Document the complete G-Eval integer-response contract, validation failures, cache migration and the remaining weighted-rating limitations.
 - Document the intended perturbation tiers and their stored IDs in the meta-evaluation notebook.
 - Describe QAGS's EvalSense-specific adaptation, failure behaviour and limitations in component docstrings and the Guide, alongside links to the original paper and EvalSense's own case study. Derive notebook column selections and labels from configured evaluator names.
