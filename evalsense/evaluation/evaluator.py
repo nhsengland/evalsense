@@ -114,6 +114,9 @@ class Evaluator:
             if self.model_config is not None
             else None,
         }
+        # A legacy judge could silently ignore its recorded generation settings.
+        if self.model_config is not None and isinstance(self.model_config.model, Model):
+            params["supplied_model_config"] = 1
         # Preserve existing custom-evaluator fingerprints; built-in metric script
         # and runtime changes must invalidate evaluation reuse.
         if self.implementation is not None:

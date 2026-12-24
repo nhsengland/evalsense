@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 from inspect_ai.dataset import FieldSpec, RecordToSample
+from inspect_ai.model import Model
 from pydantic import BaseModel
 
 from evalsense.datasets import DatasetManager, DatasetRecord
@@ -450,13 +451,20 @@ class ExperimentConfig:
         Returns:
             GenerationsRecord: A record of the generations for the experiment.
         """
+        generator_fingerprint = self.generation_steps.cache_key
+        if isinstance(self.model_config.model, Model):
+            # Legacy records may claim the same settings even when Inspect
+            # ran with different ones. Keep named-model cache keys stable.
+            generator_fingerprint = fingerprint(
+                {"steps": generator_fingerprint, "supplied_model_config": 1}
+            )
         return GenerationRecord(
             dataset_record=self.dataset_manager.record,
             generator_name=self.generation_steps.name,
             task_name=self.task_preprocessor.name,
             model_record=self.model_config.record,
             experiment_name=self.name,
-            generator_fingerprint=self.generation_steps.cache_key,
+            generator_fingerprint=generator_fingerprint,
             task_fingerprint=fingerprint(
                 {
                     "preprocessor": self.task_preprocessor.cache_key,

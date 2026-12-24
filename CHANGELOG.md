@@ -7,7 +7,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 ## Unreleased
 
 ### Breaking changes
-- `ModelConfig` records the generation settings of a supplied Inspect model and rejects conflicting `generation_args`. Configure the model before passing it, or pass its name to apply overrides. For older runs with supplied models, verify the original logs and use a fresh project to avoid reusing inaccurate records.
+- `ModelConfig` records the generation settings of a supplied Inspect model and rejects conflicting `generation_args`. Configure the model before passing it, or pass its name to apply overrides. Older generations and judge scores from supplied models remain readable but are recomputed on the next run. Check the original logs before comparing historical results.
 - QAGS keeps its public name while changing answer validation and generated-question handling. Malformed answers, empty question sets and incomplete answer batches now raise `QagsValidationError` rather than producing scores; duplicate generated questions count once. Existing scores are not directly comparable: use a new evaluator version or name, or a fresh project, and preserve historical logs.
 
 - Built-in BLEU, ROUGE and BERTScore evaluations now have implementation-aware cache identities. Historical entries remain readable but are not reused. The standard analysers reject mixed or unrecorded implementations under the same labels; analyse legacy results separately.
