@@ -2,6 +2,7 @@ from abc import abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Callable, Protocol, runtime_checkable
 
+from inspect_ai.log import EvalLog
 from inspect_ai.model import Model
 from inspect_ai.scorer import Score, Scorer
 
@@ -97,6 +98,10 @@ class Evaluator:
     version: str | None = None
     cache_parameters: dict[str, Any] | None = None
     implementation: MetricImplementation | None = field(default=None, kw_only=True)
+
+    def score_options(self, log: EvalLog, options: dict[str, Any]) -> dict[str, Any]:
+        """Resolve Inspect scoring options for the supplied generation log."""
+        return options
 
     @property
     def cache_key(self) -> str:

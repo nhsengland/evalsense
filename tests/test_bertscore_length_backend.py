@@ -273,17 +273,15 @@ class NativeLengthTests(unittest.TestCase):
             calculator.calculate(prediction=prediction, reference=reference)
         metric.compute.assert_not_called()
 
-    def test_in_limit_scores_match_native_backend_without_pretruncating_text(self):
+    def _native_metric(self):
         from bert_score import BERTScorer
         from torch import Tensor
 
         native = BERTScorer(
             model_type=str(self.path), num_layers=1, device="cpu", idf=False
         )
-        seen = []
 
         def compute(**kwargs: Any) -> dict[str, Any]:
-            seen.append(kwargs)
             p, r, f = cast(
                 tuple[Tensor, Tensor, Tensor],
                 native.score(kwargs["predictions"], kwargs["references"]),
@@ -297,10 +295,37 @@ class NativeLengthTests(unittest.TestCase):
 
         metric = Mock()
         metric.compute.side_effect = compute
-        with patch(
-            "evalsense.evaluation.metric_implementation.MetricImplementation.load",
-            return_value=metric,
+        return native, metric
+
+    def test_native_multi_reference_scores_match_componentwise_maxima(self):
+        _, metric = self._native_metric()
+        with patch.object(MetricImplementation, "load", return_value=metric):
+            calculator = BertScoreCalculator(model_type=str(self.path), num_layers=1)
+        prediction = "patient has pain"
+        for alternatives in (
+            ["patient has no fever", prediction],
+            ["patient", "patient has pain fever"],
         ):
+            separate = metric.compute(
+                predictions=[prediction] * 2, references=alternatives
+            )
+            for answers in (alternatives, alternatives[::-1]):
+                result = calculator.calculate(
+                    prediction=prediction, reference=answers, device="cpu"
+                )
+                assert isinstance(result.value, dict)
+                for key in ("Precision", "Recall", "F1"):
+                    self.assertAlmostEqual(
+                        cast(float, result.value[f"BERTScore {key}"]),
+                        max(separate[key.lower()]),
+                        places=6,
+                    )
+
+    def test_in_limit_scores_match_native_backend_without_pretruncating_text(self):
+        from torch import Tensor
+
+        native, metric = self._native_metric()
+        with patch.object(MetricImplementation, "load", return_value=metric):
             calculator = BertScoreCalculator(model_type=str(self.path), num_layers=1)
         prediction, reference = " patient has pain ", "patient has no pain"
         p, r, f = cast(
@@ -326,8 +351,8 @@ class NativeLengthTests(unittest.TestCase):
                 ).provenance,
             },
         )
-        self.assertEqual(seen[0]["predictions"], [prediction])
-        self.assertEqual(seen[0]["references"], [reference])
+        self.assertEqual(metric.compute.call_args.kwargs["predictions"], [prediction])
+        self.assertEqual(metric.compute.call_args.kwargs["references"], [reference])
 
 
 @unittest.skipUnless(
