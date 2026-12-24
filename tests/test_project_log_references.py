@@ -52,14 +52,16 @@ class ProjectLogReferenceTests(ProjectLogFixture):
         )
         for status in statuses:
             with self.subTest(status=status):
-                self.project.update_record(
-                    self.experiment.evaluation_record,
-                    ResultRecord(
-                        status=status,
-                        log_location=str(evaluation),
-                        source_generation=provenance,
-                    ),
+                # Older projects can contain a successful evaluation after the
+                # direct generation record is gone. New writes require a live source.
+                saved = self.project.records.model_copy(deep=True)
+                saved.evaluation[self.experiment.evaluation_record] = ResultRecord(
+                    status=status,
+                    log_location=str(evaluation),
+                    source_generation=provenance,
                 )
+                metadata = self.project.project_path / Project.METADATA_FILE
+                metadata.write_text(saved.model_dump_json(), encoding="utf-8")
                 reopened = Project(self.project.name)
 
                 self.assertEqual(reopened.records.generation, {})
