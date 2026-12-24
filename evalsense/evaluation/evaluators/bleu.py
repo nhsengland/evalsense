@@ -179,8 +179,25 @@ def bleu_epochs() -> ScoreReducer:
     def reduce(scores: list[Score]) -> Score:
         if not scores:
             raise ValueError("Corpus BLEU requires at least one observation.")
+        observations = [score.metadata or {} for score in scores]
+        # Inspect groups by str(sample_id), which can merge 1 and "1".
+        sample_id = observations[0].get("bleu_sample_id")
+        epochs: set[int] = set()
+        for obs in observations:
+            if (
+                type(sample_id) not in (int, str)
+                or obs.get("bleu_sample_id") != sample_id
+            ):
+                raise ValueError("Corpus BLEU requires a single sample ID per group.")
+            epoch = obs.get("bleu_epoch")
+            if type(epoch) is not int or epoch < 1 or epoch in epochs:
+                raise ValueError(
+                    f"Invalid or duplicate BLEU epoch {epoch!r} for sample {sample_id!r}."
+                )
+            epochs.add(epoch)
+
         reduced = mean(scores)
-        reduced.metadata = {"bleu_observations": [s.metadata for s in scores]}
+        reduced.metadata = {"bleu_observations": observations}
         return reduced
 
     return reduce
@@ -314,6 +331,7 @@ def get_bleu_evaluator(
             )
             if use_corpus:
                 assert result.metadata is not None
+                result.metadata["bleu_sample_id"] = state.sample_id
                 result.metadata["bleu_epoch"] = state.epoch
                 result.explanation = (
                     f"Sentence BLEU-4 for sample {state.sample_id!r}, "

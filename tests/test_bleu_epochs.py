@@ -57,3 +57,25 @@ class BleuEpochTests(unittest.TestCase):
             scorer = cast(Scorer, get_bleu_evaluator().scorer)
             with self.assertRaisesRegex(ValueError, "bleu_epochs"):
                 score(repeated_log(MATCH, MISS), scorer, epochs_reducer="mean")
+
+    def test_reducer_rejects_duplicate_or_invalid_epochs(self):
+        with metric_backend("bleu"):
+            scorer = cast(Scorer, get_bleu_evaluator().scorer)
+            for epoch in (1, 0, -1):
+                log = repeated_log(MATCH, MISS)
+                assert log.samples
+                log.samples[1].epoch = epoch
+                with (
+                    self.subTest(epoch=epoch),
+                    self.assertRaisesRegex(ValueError, "epoch"),
+                ):
+                    score(log, scorer, epochs_reducer=bleu_epochs())
+
+    def test_string_and_integer_ids_cannot_share_a_reduction(self):
+        with metric_backend("bleu"):
+            log = repeated_log(MATCH, MISS)
+            assert log.samples
+            log.samples[1].id = "1"
+            scorer = cast(Scorer, get_bleu_evaluator().scorer)
+            with self.assertRaisesRegex(ValueError, "sample ID"):
+                score(log, scorer, epochs_reducer=bleu_epochs())
