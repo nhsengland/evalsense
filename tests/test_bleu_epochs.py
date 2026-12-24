@@ -8,9 +8,10 @@ from typing import cast
 
 from inspect_ai import score
 from inspect_ai.log import EvalError, EvalLog
-from inspect_ai.scorer import Scorer, max_score, mean, mean_score
+from inspect_ai.scorer import SampleScore, Score, Scorer, max_score, mean, mean_score
 
-from evalsense.evaluation.evaluators import bleu_epochs, get_bleu_evaluator
+from evalsense.evaluation.evaluators import bleu_epochs, bleu_metric, get_bleu_evaluator
+from evalsense.evaluation.metric_implementation import MetricImplementation
 from metric_fixtures import metric_backend
 from test_bleu import source_log
 
@@ -272,3 +273,49 @@ class PooledBleuTests(unittest.TestCase):
         with metric_backend("bleu"):
             self.assertAlmostEqual(self.corpus(repeated_log(MATCH, MATCH, MISS)), 2 / 3)
             self.assertAlmostEqual(self.corpus(repeated_log(MATCH, MISS, MISS)), 1 / 3)
+
+
+class BleuMetadataTests(unittest.TestCase):
+    def test_malformed_or_empty_reductions_fail_before_compute(self):
+        metric = bleu_metric()
+        with self.assertRaisesRegex(ValueError, "at least one"):
+            metric([])
+        for invalid in ([], None, {}, "one two three four", [None]):
+            sample = SampleScore(
+                score=Score(value=1, metadata={"bleu_observations": invalid})
+            )
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                metric([sample])
+
+    def test_invalid_later_observation_is_not_hidden_by_the_first(self):
+        valid = {
+            "metric_provenance": MetricImplementation.resolve("bleu").provenance,
+            "prediction": MATCH,
+            "reference": MATCH,
+        }
+        for key, value, error in (
+            ("metric_provenance", {}, "same recorded"),
+            ("prediction", None, "prediction"),
+            ("prediction", " ", "prediction"),
+            ("reference", [], "reference"),
+            ("reference", "", "reference"),
+        ):
+            bad = {**valid, key: value}
+            sample = SampleScore(
+                score=Score(value=0.5, metadata={"bleu_observations": [valid, bad]})
+            )
+            with (
+                self.subTest(key=key, value=value),
+                self.assertRaisesRegex(ValueError, error),
+            ):
+                bleu_metric()([sample])
+
+    def test_lossy_reducers_are_detected_even_for_identical_predictions(self):
+        with metric_backend("bleu"):
+            scorer = cast(Scorer, get_bleu_evaluator().scorer)
+            for reducer in (None, "mean", "median", "max"):
+                with (
+                    self.subTest(reducer=reducer),
+                    self.assertRaisesRegex(ValueError, "bleu_epochs"),
+                ):
+                    score(repeated_log(MATCH, MATCH), scorer, epochs_reducer=reducer)
