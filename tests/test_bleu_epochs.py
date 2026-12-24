@@ -1,6 +1,8 @@
 """Exercise corpus aggregation through Inspect with the pinned BLEU backend."""
 
 from dataclasses import replace
+from itertools import permutations
+import math
 import unittest
 from typing import cast
 
@@ -221,3 +223,52 @@ class BleuProvenanceTests(unittest.TestCase):
             evaluator = get_bleu_evaluator(metrics=[mean()])
             assert evaluator.cache_parameters
             self.assertNotIn("corpus_aggregation", evaluator.cache_parameters)
+
+
+class PooledBleuTests(unittest.TestCase):
+    def corpus(self, log: EvalLog) -> float:
+        evaluator = get_bleu_evaluator()
+        result = score(
+            log, cast(Scorer, evaluator.scorer), **evaluator.score_options(log, {})
+        )
+        assert result.results
+        return result.results.scores[0].metrics["BLEU (corpus)"].value
+
+    def test_pool_counts_before_taking_geometric_mean(self):
+        with metric_backend("bleu"):
+            # Three predictions, one reference repeated. Precisions are
+            # 6/12, 4/9, 2/6 and 1/3. Only one sentence has nonzero BLEU.
+            expected = (6 / 12 * 4 / 9 * 2 / 6 * 1 / 3) ** 0.25
+            for order in permutations((MATCH, MISS, "one two x y")):
+                with self.subTest(order=order):
+                    self.assertAlmostEqual(
+                        self.corpus(repeated_log(*order)), expected, places=12
+                    )
+
+    def test_brevity_penalty_is_applied_once_after_pooling(self):
+        # A two-token prefix has zero sentence BLEU. Every observed n-gram
+        # matches in the pooled corpus, with 6 predicted and 8 reference tokens.
+        with metric_backend("bleu"):
+            for order in ((MATCH, "one two"), ("one two", MATCH)):
+                self.assertAlmostEqual(
+                    self.corpus(repeated_log(*order)), math.exp(1 - 8 / 6), places=12
+                )
+
+    def test_interleaved_samples_keep_identical_repetitions(self):
+        log = repeated_log(MATCH, MISS)
+        other = repeated_log(MISS, MISS)
+        assert log.samples and other.samples
+        for sample in other.samples:
+            sample.id = "second"
+            sample.target = MISS
+        a, b = log.samples
+        c, d = other.samples
+        with metric_backend("bleu"):
+            for sequence in ([a, c, b, d], [d, b, c, a], [a, b, c, d]):
+                log.samples = sequence
+                self.assertAlmostEqual(self.corpus(log), 0.75, places=12)
+
+    def test_equal_predictions_count_once_per_epoch(self):
+        with metric_backend("bleu"):
+            self.assertAlmostEqual(self.corpus(repeated_log(MATCH, MATCH, MISS)), 2 / 3)
+            self.assertAlmostEqual(self.corpus(repeated_log(MATCH, MISS, MISS)), 1 / 3)
