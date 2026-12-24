@@ -20,7 +20,7 @@ from evalsense.logging import get_logger
 from evalsense.generation import ModelConfig
 from evalsense.utils.cache import fingerprint
 from evalsense.utils.files import to_safe_filename
-from evalsense.workflow.project import Project
+from evalsense.workflow.project import Project, ProjectConflictError
 
 logger = get_logger(__name__)
 
@@ -184,10 +184,13 @@ class Pipeline:
                 Defaults to empty dictionary when None.
         """
         record_key = experiment.generation_record
+        prev_record, expected_revision = self.project._get_record_snapshot(record_key)
+        if prev_record is not None and prev_record.status == "success" and not force_rerun:
+            logger.info("Generation completed in another operation; skipping.")
+            return
         generation_id = fingerprint(record_key)
         attempt_dir = self.project.generation_log_path / generation_id / uuid4().hex
         attempt_dir.mkdir(parents=True)
-        prev_record = self.project.get_record(record_key)
 
         # Inspect AI logs can only include serialisible task arguments, so we
         # need to use a closure to pass the dataset and solvers to the task.
@@ -225,11 +228,17 @@ class Pipeline:
                 ):
                     previous_log = candidate
 
+        # Claim this attempt before running the model, retaining a fixed revision.
+        started = (
+            prev_record.model_copy(update={"status": "started"})
+            if previous_log is not None and prev_record is not None else ResultRecord()
+        )
+        expected_revision = self.project.update_record(
+            record_key, started, keep_previous_log=True,
+            expected_revision=expected_revision,
+        )
         try:
             if previous_log is None:
-                self.project.update_record(
-                    record_key, ResultRecord(), keep_previous_log=True
-                )
                 eval_logs = eval(
                     tasks=inspect_task,
                     model=self._active_model,
@@ -244,6 +253,8 @@ class Pipeline:
                     log_dir=str(attempt_dir),
                     **(eval_retry_kwargs or dict()),
                 )
+        except ProjectConflictError:
+            raise
         except (Exception, KeyboardInterrupt) as exc:
             message = str(exc) or type(exc).__name__
             recovered = self.project._recover_generation_log(
@@ -262,6 +273,7 @@ class Pipeline:
                     log_location=recovered.location if recovered is not None else None,
                 ),
                 keep_previous_log=True,
+                expected_revision=expected_revision,
             )
             logger.error(f"Generation failed: {message}")
             if isinstance(exc, KeyboardInterrupt):
@@ -302,16 +314,17 @@ class Pipeline:
             elif eval_log.status == "success":
                 status = "success"
                 error_message = None
-                logger.info(
-                    f"✅  Generation for {record_key.label} "
-                    "completed successfully."
-                )
         self.project.update_record(
             record_key,
             ResultRecord(
                 status=status, error_message=error_message, log_location=log_location
             ),
+            expected_revision=expected_revision,
         )
+        if status == "success":
+            logger.info(
+                f"✅  Generation for {record_key.label} completed successfully."
+            )
 
     def generate(
         self,
@@ -425,7 +438,7 @@ class Pipeline:
             )
 
             # Check if we have a record from the generations.
-            prev_record = self.project.get_record(
+            prev_record, expected_revision = self.project._get_record_snapshot(
                 experiment.evaluation_record,
                 init_eval_record_from_generations=True,
             )
@@ -450,8 +463,8 @@ class Pipeline:
                 scorer = scorer.create_scorer(self._load_model(evaluator.model_config))
 
             # Retrieve the initial evaluation log.
-            init_score_log = self.project.get_log(
-                experiment.evaluation_record,
+            init_score_log = self.project._get_log_at_revision(
+                experiment.evaluation_record, expected_revision,
             )
             if init_score_log is None:
                 logger.error(
@@ -468,8 +481,12 @@ class Pipeline:
                     action="overwrite",
                     **(score_kwargs or dict()),
                 )
+            except ProjectConflictError:
+                raise
             except BaseException as e:
-                score_log = self.project.get_log(experiment.evaluation_record)
+                score_log = self.project._get_log_at_revision(
+                    experiment.evaluation_record, expected_revision
+                )
                 exception = e
             score_log = cast(EvalLog, score_log)
             write_eval_log(score_log, location=score_log.location)
@@ -502,10 +519,6 @@ class Pipeline:
                 elif score_log.status == "success":
                     status = "success"
                     error_message = None
-                    logger.info(
-                        f"✅  Evaluation for {experiment.evaluation_record.label} "
-                        "completed successfully."
-                    )
             self.project.update_record(
                 experiment.evaluation_record,
                 ResultRecord(
@@ -514,7 +527,13 @@ class Pipeline:
                     log_location=log_location,
                     source_generation=prev_record.source_generation,
                 ),
+                expected_revision=expected_revision,
             )
+            if status == "success":
+                logger.info(
+                    f"✅  Evaluation for {experiment.evaluation_record.label} "
+                    "completed successfully."
+                )
 
             # Perform cleanup if needed
             if evaluator.cleanup_fun is not None:
