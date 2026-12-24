@@ -21,6 +21,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Per-sample BERTScore now rejects `idf=True` and IDF dictionaries. Only `idf=False` is supported by the current backend.
 
 ### Enhancements
+- Add read-only discovery of untracked JSON and Inspect log paths, including nested generation attempts.
 - Record the source generation log path and SHA256 in evaluation results, including failed scores. Older metadata remains readable.
 - Record the G-Eval integer-response protocol in score metadata and evaluator cache identities so new evaluations do not reuse scores parsed under the previous policy.
 - Show the dataset version and optional experiment name next to the generation ID in summary tables.
@@ -29,6 +30,9 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Deliberate two-tier meta-evaluations report pairwise ordering accuracy, concordant/discordant counts and Wilson intervals on the mean-correlation scale. Ties remain explicit exclusions. Three-or-more-tier designs retain sample-level bootstrap intervals.
 
 ### Bug fixes
+- Protect generation logs referenced only by evaluation provenance during untracked-log inspection and explicit cleanup.
+- Limit explicit untracked-log cleanup to readable error or cancelled logs inside the project. Preserve successful, started and unreadable files, and ignore symbolic links.
+- Preserve unregistered generation and evaluation logs when opening a project. Loading no longer deletes files that may be recoverable after an interrupted run.
 - Preserve unrelated registrations from concurrent project instances with locked reload-modify-commit transactions, per-record revisions and atomic metadata replacement.
 - Keep referenced logs until metadata commits, protect current generation-source references, and avoid replacing existing score files during a failed evaluation refresh.
 - Retain pipeline revision expectations across model execution, scoring, retries and failures, and recheck generation provenance during the final evaluation commit.
@@ -64,6 +68,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Show the standard evaluation summary in the web UI when logs contain aggregate metrics only. If correlations fail validation, keep the summary visible and report the reason.
 
 ### Documentation
+- Explain preserved untracked logs, read-only inspection, deliberate recovery and the safeguards and limits of explicit cleanup.
 - Explain project conflict handling, revision expectations, legacy metadata, lifecycle checks and the limits of metadata transactions.
 - Explain generation source provenance, rerun and rescore behaviour, and refreshing evaluations whose saved source is missing or outdated.
 - Document the complete G-Eval integer-response contract, validation failures, cache migration and the remaining weighted-rating limitations.
