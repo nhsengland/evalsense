@@ -1,5 +1,6 @@
 """Exercise corpus aggregation through Inspect with the pinned BLEU backend."""
 
+from dataclasses import replace
 import unittest
 from typing import cast
 
@@ -181,3 +182,42 @@ class BleuReducerTests(unittest.TestCase):
                 get_bleu_evaluator().score_options(repeated_log(MATCH), options),
                 options,
             )
+
+
+class BleuProvenanceTests(unittest.TestCase):
+    def test_corpus_policy_survives_custom_metric_names(self):
+        with metric_backend("bleu"):
+            evaluator = get_bleu_evaluator(name="study", scorer_name="sentence")
+            for log in (repeated_log(MATCH), repeated_log(MATCH, MISS)):
+                result = score(
+                    log,
+                    cast(Scorer, evaluator.scorer),
+                    **evaluator.score_options(log, {}),
+                )
+                assert result.results
+                aggregate = result.results.scores[0]
+                self.assertEqual(aggregate.name, "sentence")
+                self.assertEqual(
+                    aggregate.metrics["study (corpus)"].params,
+                    {"aggregation": "pooled_epochs"},
+                )
+
+    def test_legacy_evaluation_has_a_distinct_cache_key(self):
+        with metric_backend("bleu"):
+            evaluator = get_bleu_evaluator()
+            old = replace(
+                evaluator,
+                cache_parameters={
+                    "method": "bleu",
+                    "scorer_name": "Sentence BLEU",
+                    "metrics": None,
+                },
+            )
+            self.assertNotEqual(old.cache_key, evaluator.cache_key)
+            self.assertEqual(get_bleu_evaluator().cache_key, evaluator.cache_key)
+
+    def test_custom_metrics_do_not_claim_corpus_aggregation(self):
+        with metric_backend("bleu"):
+            evaluator = get_bleu_evaluator(metrics=[mean()])
+            assert evaluator.cache_parameters
+            self.assertNotIn("corpus_aggregation", evaluator.cache_parameters)
