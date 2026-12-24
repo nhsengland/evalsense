@@ -2,6 +2,68 @@
 
 ::: evalsense.evaluation.evaluators
 
+## Corpus BLEU across repeated generations
+
+The default `get_bleu_evaluator()` computes unsmoothed sentence BLEU-4 for
+each generation. For `BLEU (corpus)`, each sample and epoch contributes its
+own prediction and reference. The backend sums clipped n-gram counts and
+totals across these pairs, then applies one corpus brevity penalty. A repeated
+prediction counts once for each epoch in which it occurs.
+
+For example, take the reference `one two three four` and two predictions.
+
+| Prediction | Sentence BLEU-4 |
+| --- | ---: |
+| `one two three four` | 1 |
+| `one two` | 0 |
+
+The second prediction has no four-grams. The mean sentence score is 0.5.
+Every observed n-gram in the pooled corpus matches. The six predicted
+tokens and eight reference tokens give a corpus score of
+`exp(1 - 8/6)`, about 0.7165, in either order. Averaging per-epoch BLEU
+scores would answer a different question.
+
+### Scoring with the pipeline
+
+The pipeline selects `bleu_epochs` automatically for repeated generations.
+It retains each sample's mean sentence score in the reduction and all the
+texts needed to compute corpus BLEU. Each observed sample ID must have one
+successful generation for every epoch from 1 through the configured count.
+If the count is absent, the largest observed epoch defines the expected range.
+This check cannot detect a sample missing from the log entirely.
+
+The scoring options take precedence over the generation log's reducer.
+For repeated corpus BLEU, use the default, `"mean"` or `"bleu_epochs"`.
+Other reducers and combinations of reducers cause an evaluation error.
+Single-epoch scoring retains its original options. To compute a mean of
+sentence scores instead, pass `metrics=[mean()]` from `inspect_ai.scorer`
+to `get_bleu_evaluator`. Custom metrics keep their own reduction settings.
+
+### Scoring an Inspect log directly
+
+Given a generation log named `log`, use the evaluator's options to check
+epoch coverage and select the reducer before scoring.
+
+```python
+from inspect_ai import score
+from evalsense.evaluation.evaluators import get_bleu_evaluator
+
+evaluator = get_bleu_evaluator()
+options = evaluator.score_options(log, {})
+scored = score(log, evaluator.scorer, action="overwrite", **options)
+metric = scored.results.scores[0].metrics["BLEU (corpus)"]
+print(metric.value, metric.params)
+```
+
+For a complete repeated log, you can also pass `epochs_reducer=bleu_epochs()`
+from `evalsense.evaluation.evaluators` directly to `score`. This skips the
+pipeline's log coverage check. Use this reducer with the BLEU scorer alone.
+Inspect's ordinary numeric reducers can discard text from later generations.
+If that happens, rescore the original generations with the BLEU reducer.
+
+See [Result management](../../result-management.md#corpus-bleu-results)
+for identifying pooled results and rescoring historical runs.
+
 ## G-Eval rating responses
 
 EvalSense requires one complete non-negative decimal integer in the configured
