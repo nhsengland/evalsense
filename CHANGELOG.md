@@ -8,12 +8,14 @@ Instructions on how to update this Changelog are available in the `Updating the 
 
 ### Breaking changes
 - `ModelConfig` records the generation settings of a supplied Inspect model and rejects conflicting `generation_args`. Configure the model before passing it, or pass its name to apply overrides. For older runs with supplied models, verify the original logs and use a fresh project to avoid reusing inaccurate records.
+- G-Eval now requires a complete integer response within its rating scale before weighting. G-Eval and QAGS record a new judge-input protocol in cache identities; use fresh evaluation identities when comparing results and retain historical logs.
+- Concurrent updates or removals of the same project record now raise `ProjectConflictError` instead of silently replacing newer metadata. Reset projects require fresh instances. Use public mutation methods and updated writers throughout a shared project.
 - QAGS keeps its public name while changing answer validation and generated-question handling. Malformed answers, empty question sets and incomplete answer batches now raise `QagsValidationError` rather than producing scores; duplicate generated questions count once. Existing scores are not directly comparable: use a new evaluator version or name, or a fresh project, and preserve historical logs.
 
 - Built-in BLEU, ROUGE and BERTScore evaluations now have implementation-aware cache identities. Historical entries remain readable but are not reused. The standard analysers reject mixed or unrecorded implementations under the same labels; analyse legacy results separately.
 - The BLEU evaluator now records unsmoothed sentence BLEU-4 instead of unigram precision. The default scorer is `Sentence BLEU`; the aggregate is `<evaluator name> (corpus)`.
 
-  Re-score under a new evaluator name or in a fresh project; existing caches and notebook outputs are unchanged. Update result-column selectors. The legacy `BleuPrecisionScoreCalculator` remains available for direct unigram-precision callers. Corpus BLEU arithmetic is unchanged; repeated-epoch aggregation remains tracked separately in #69.
+  Re-score under a new evaluator name or in a fresh project; existing caches and notebook outputs are unchanged. Update result-column selectors. The legacy `BleuPrecisionScoreCalculator` remains available for direct unigram-precision callers.
 - BERTScore rejects inputs exceeding a declared tokenizer/model limit or whose length capability cannot be determined, rather than returning scores for truncated text. XLNet's explicit no-fixed-limit declaration is supported; finite tokenizer limits still apply.
 - Custom solvers, preprocessing functions, and sample mappers now require explicit cache versions. Existing name-only cache entries remain readable but are not reused.
 - Model configuration rejects inline credential fields, non-public headers, credential-bearing URLs and opaque objects. Configure provider authentication through environment variables or its credential chain. Use plain public configuration values.
@@ -21,6 +23,8 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Per-sample BERTScore now rejects `idf=True` and IDF dictionaries. Only `idf=False` is supported by the current backend.
 
 ### Enhancements
+- G-Eval accepts an optional caller-defined system prompt alongside its user template. QAGS prompt builders may return a pair of caller-defined messages, and can be passed through QagsPromptConfig. Both evaluators accept optional custom input-screening functions and provide an opt-in instruction-phrase screen. Existing single-message prompts remain supported.
+- Add read-only discovery of untracked JSON and Inspect log paths, including nested generation attempts.
 - Record the source generation log path and SHA256 in evaluation results, including failed scores. Older metadata remains readable.
 - Record the G-Eval integer-response protocol in score metadata and evaluator cache identities so new evaluations do not reuse scores parsed under the previous policy.
 - Show the dataset version and optional experiment name next to the generation ID in summary tables.
@@ -29,6 +33,14 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Deliberate two-tier meta-evaluations report pairwise ordering accuracy, concordant/discordant counts and Wilson intervals on the mean-correlation scale. Ties remain explicit exclusions. Three-or-more-tier designs retain sample-level bootstrap intervals.
 
 ### Bug fixes
+- Corpus BLEU now pools prediction/reference pairs across all epochs (#69). The pipeline keeps the mean sentence score per sample. Direct Inspect callers scoring repeated generations should pass `epochs_reducer=bleu_epochs()`.
+- Reject incompatible categorical class mappings before casting and concatenating dataset splits. Dictionary loading preserves each split's original mappings.
+- Protect generation logs referenced only by evaluation provenance during untracked-log inspection and explicit cleanup.
+- Limit explicit untracked-log cleanup to readable error or cancelled logs inside the project. Preserve successful, started and unreadable files, and ignore symbolic links.
+- Preserve unregistered generation and evaluation logs when opening a project. Loading no longer deletes files that may be recoverable after an interrupted run.
+- Preserve unrelated registrations from concurrent project instances with locked reload-modify-commit transactions, per-record revisions and atomic metadata replacement.
+- Keep referenced logs until metadata commits, protect current generation-source references, and avoid replacing existing score files during a failed evaluation refresh.
+- Retain pipeline revision expectations across model execution, scoring, retries and failures, and recheck generation provenance during the final evaluation commit.
 - Reject a successful evaluation if its generation was replaced or removed while scoring. Retain the attempted source for diagnosis and retry.
 - Mark previous successful evaluations as needing scoring after their generation is replaced. Preserve their source references and exclude them from successful result summaries.
 - Keep distinct generation attempts in separate evaluation logs, including byte-identical files in different attempt directories.
@@ -50,7 +62,10 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Resume interrupted downloads from the last written byte when the server confirms a matching strong ETag. Restart older partial downloads without a validator. Discard partial files that fail verification.
 - Pin Evaluate metric scripts to full commits, check their loaded content hashes (including cached fallbacks), and record Python/runtime package versions in scores and project records. BERTScore reloads and corpus BLEU use the same pinned definition.
 - Preserve integer counts in sparse summary tables and return identity columns when no aggregate metrics are available.
+- ROUGE now scores alternative answers separately and takes the best F-measure for each variant (#56). Recreate the evaluator to rescore existing generations.
+- Keep alternative answers grouped by prediction in sentence and corpus BLEU (#56).
 - Use all four modified n-gram precisions and the brevity penalty in BLEU sample-level analyses.
+- BERTScore now checks each accepted answer against the context limit and scores them as alternatives (#56).
 - Validate prediction and reference token lengths, including special tokens, before BERTScore embedding computation.
 - Reject duplicate summary cells, including repeated equal values.
 - Pair metric correlations by generation, source run, sample and epoch; reject duplicate observations, preserve scorer identities and report finite-pair counts.
@@ -61,7 +76,11 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Show the standard evaluation summary in the web UI when logs contain aggregate metrics only. If correlations fail validation, keep the summary visible and report the reason.
 
 ### Documentation
+- Explain how to score repeated generations with corpus BLEU and identify pooled results.
+- Explain preserved untracked logs, read-only inspection, deliberate recovery and the safeguards and limits of explicit cleanup.
+- Explain project conflict handling, revision expectations, legacy metadata, lifecycle checks and the limits of metadata transactions.
 - Explain generation source provenance, rerun and rescore behaviour, and refreshing evaluations whose saved source is missing or outdated.
+- Explain how ROUGE, BLEU and BERTScore handle alternative answers and how to rescore saved generations (#56).
 - Document the complete G-Eval integer-response contract, validation failures, cache migration and the remaining weighted-rating limitations.
 - Document the intended perturbation tiers and their stored IDs in the meta-evaluation notebook.
 - Describe QAGS's EvalSense-specific adaptation, failure behaviour and limitations in component docstrings and the Guide, alongside links to the original paper and EvalSense's own case study. Derive notebook column selections and labels from configured evaluator names.
