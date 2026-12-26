@@ -184,19 +184,33 @@ class AnswerValidationTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             ternary(["unknown"], ["unparseable"])
 
-    def test_ternary_truth_table_preserves_defined_scores(self):
-        # The positive-only coverage/groundedness semantics belong to issue #57.
-        # This change must not silently redefine those quantities.
+    def test_ternary_truth_table_distinguishes_evidence_from_agreement(self):
         for pa, ra in itertools.product(("yes", "no", "unknown"), repeat=2):
             with self.subTest(prediction=pa, reference=ra):
                 score = ternary([pa], [ra])
-                positive = float(pa == ra == "yes")
+                match = float((pa, ra) in {("yes", "yes"), ("no", "no")})
                 self.assertEqual(
                     score.value,
                     {
-                        "fixture Coverage": positive,
-                        "fixture Groundedness": positive,
+                        "fixture Coverage": match,
+                        "fixture Groundedness": match,
                         "fixture Accuracy": float(pa == ra),
+                    },
+                )
+
+    def test_equivalent_questions_give_full_credit_for_the_same_fact(self):
+        for question, answer in [
+            ("Does the patient smoke?", "no"),
+            ("Is the patient a non-smoker?", "yes"),
+        ]:
+            with self.subTest(question=question):
+                score = ternary([answer], [answer], [question])
+                self.assertEqual(
+                    score.value,
+                    {
+                        "fixture Coverage": 1.0,
+                        "fixture Groundedness": 1.0,
+                        "fixture Accuracy": 1.0,
                     },
                 )
 
@@ -205,8 +219,8 @@ class AnswerValidationTests(unittest.TestCase):
         self.assertEqual(
             score.value,
             {
-                "fixture Coverage": 0.5,
-                "fixture Groundedness": 1 / 3,
+                "fixture Coverage": 1 / 3,
+                "fixture Groundedness": 1 / 4,
                 "fixture Accuracy": 0.25,
             },
         )
@@ -391,7 +405,7 @@ class AsyncQagsTests(unittest.IsolatedAsyncioTestCase):
         )
         assert result.metadata is not None
         self.assertEqual(
-            result.metadata["evaluation_protocol"], "evalsense.qags-derived.v2"
+            result.metadata["evaluation_protocol"], "evalsense.qags-derived.v3"
         )
         self.assertEqual(result.metadata["answer_comparison_mode"], "ternary")
         self.assertEqual(result.metadata["invalid_answer_policy"], "fail_sample")
@@ -630,7 +644,7 @@ class PipelineTests(unittest.TestCase):
                 assert restored_score.metadata is not None
                 self.assertEqual(
                     restored_score.metadata["evaluation_protocol"],
-                    "evalsense.qags-derived.v2",
+                    "evalsense.qags-derived.v3",
                 )
                 self.assertEqual(
                     restored_score.metadata["question_filtering"]["retained_questions"],
