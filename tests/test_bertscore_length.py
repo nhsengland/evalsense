@@ -231,6 +231,24 @@ class LengthPolicyTests(unittest.TestCase):
         self.assertIsInstance(results[1], ValueError)
         self.assertEqual(len(self.backend.calls), 2)
 
+    def test_alternatives_are_checked_separately_and_scored_together(self):
+        scorer = cast(Scorer, get_bertscore_evaluator().scorer)
+        answers = ["one two three four", "five six seven eight"]
+        asyncio.run(scorer(state("short"), Target(answers)))
+        self.assertEqual(len(self.backend.calls), 1)
+        self.assertEqual(self.backend.calls[0]["references"], [answers])
+        self.assertEqual(
+            [call.args[1] for call in self.encode.call_args_list], ["short", *answers]
+        )
+
+    def test_later_overlength_answer_blocks_the_entire_sample(self):
+        scorer = cast(Scorer, get_bertscore_evaluator().scorer)
+        target = Target(["short", "private " * 7])
+        with self.assertRaisesRegex(ValueError, "reference has 9 tokens") as error:
+            asyncio.run(scorer(state("short"), target))
+        self.assertNotIn("private", str(error.exception))
+        self.assertEqual(self.backend.calls, [])
+
     def test_factory_enforces_length_checks(self):
         evaluator = get_bertscore_evaluator(use_fast_tokenizer=True)
         scorer = cast(Scorer, evaluator.scorer)
