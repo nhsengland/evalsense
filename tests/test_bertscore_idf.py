@@ -166,7 +166,7 @@ class PairwiseIdfTests(unittest.TestCase):
         with patch(LOAD_METRIC) as load:
             for batch_size in (1, 64, 1024):
                 with self.subTest(batch_size=batch_size):
-                    with self.assertRaisesRegex(ValueError, "one pair at a time"):
+                    with self.assertRaisesRegex(ValueError, "one sample at a time"):
                         get_bertscore_evaluator(idf=True, batch_size=batch_size)
             load.assert_not_called()
 
