@@ -75,6 +75,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Show the standard evaluation summary in the web UI when logs contain aggregate metrics only. If correlations fail validation, keep the summary visible and report the reason.
 
 ### Documentation
+- Explain categorical split compatibility, separate mappings, exact class-name alignment and rerunning previously affected evaluations.
 - Explain how to score repeated generations with corpus BLEU and identify pooled results.
 - Explain preserved untracked logs, read-only inspection, deliberate recovery and the safeguards and limits of explicit cleanup.
 - Explain project conflict handling, revision expectations, legacy metadata, lifecycle checks and the limits of metadata transactions.
