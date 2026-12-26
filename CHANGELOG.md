@@ -7,6 +7,8 @@ Instructions on how to update this Changelog are available in the `Updating the 
 ## Unreleased
 
 ### Breaking changes
+- Ternary QAGS now counts matching no answers as well as matching yes answers in coverage and groundedness (#57). The denominators include all definite answers on the respective side. Accuracy is unchanged.
+
 - G-Eval now requires a complete integer response within its rating scale before weighting. G-Eval and QAGS record a new judge-input protocol in cache identities; use fresh evaluation identities when comparing results and retain historical logs.
 - Concurrent updates or removals of the same project record now raise `ProjectConflictError` instead of silently replacing newer metadata. Reset projects require fresh instances. Use public mutation methods and updated writers throughout a shared project.
 - QAGS keeps its public name while changing answer validation and generated-question handling. Malformed answers, empty question sets and incomplete answer batches now raise `QagsValidationError` rather than producing scores; duplicate generated questions count once. Existing scores are not directly comparable: use a new evaluator version or name, or a fresh project, and preserve historical logs.
@@ -106,9 +108,10 @@ The implementation adapts the original method: it generates questions from
 both texts, supports ternary, exact-match and judge comparisons, and does not
 perform the original answer-conditioned question filtering. Its documented
 validation and deduplication changes affect which questions contribute to a
-score. The internal protocol identifier `evalsense.qags-derived.v2` in score
-metadata identifies this distinct implementation and does not rename the
-public evaluator.
+score. Ternary scores now record `evalsense.qags-derived.v3`. The built-in
+evaluator uses a new ternary cache key, so rerunning evaluation on saved
+generations recomputes those scores. Exact and judge scores retain
+`evalsense.qags-derived.v2` and their existing cache keys.
 
 Keep prior logs as historical results. Even with unchanged public names, do
 not pool prior QAGS scores with new scores as if they used the same protocol.
