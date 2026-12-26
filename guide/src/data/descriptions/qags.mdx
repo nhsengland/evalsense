@@ -32,7 +32,7 @@ import LaTeX from "@site/src/components/LaTeX/LaTeX";
 
 <Typography variant="body2" component="div">
   <ReactMarkdown>{`
-- **Ternary mode:** Uses yes/no/unknown questions, making answer comparisons straightforward. It reports accuracy, coverage and groundedness. The last two focus on matching yes answers and depend on question wording; correctly preserved negative facts may not contribute.
+- **Ternary mode:** Uses yes/no/unknown questions, making answer comparisons straightforward. It reports accuracy, coverage and groundedness. Coverage and groundedness count both yes/yes and no/no matches. Only accuracy counts unknown/unknown matches.
 - **Exact match mode:** Compares open-ended answers as text. It is useful when an answer has a clear expected form, but can penalise equivalent wording.
 - **Judge mode:** Uses an LLM to compare open-ended answers by meaning. It is more flexible about wording but requires additional model calls and depends on the judge's reliability.
   `}</ReactMarkdown>
@@ -91,7 +91,7 @@ import LaTeX from "@site/src/components/LaTeX/LaTeX";
         - Match: ❌
 - **Evaluation Results**
     - Accuracy: <LaTeX>{"\\frac{1}{4} = 0.25"}</LaTeX>
-    - Coverage: <LaTeX>{"\\frac{1}{2} = 0.5"}</LaTeX>
-    - Groundedness: <LaTeX>{"\\frac{1}{3} = 0.33"}</LaTeX>
+    - Coverage: <LaTeX>{"\\frac{1}{3} \\approx 0.33"}</LaTeX>
+    - Groundedness: <LaTeX>{"\\frac{1}{4} = 0.25"}</LaTeX>
 
 </Typography>
