@@ -1,15 +1,75 @@
 from abc import abstractmethod
+from collections.abc import Iterator
 from functools import total_ordering
 from pathlib import Path
 import shutil
-from typing import Literal, Protocol, Type, overload, override
+from typing import Any, Literal, Protocol, Type, overload, override
 
-from datasets import Dataset, DatasetDict, concatenate_datasets, load_from_disk
+from datasets import (
+    ClassLabel,
+    Dataset,
+    DatasetDict,
+    LargeList,
+    Sequence,
+    concatenate_datasets,
+    load_from_disk,
+)
 from pydantic import BaseModel
 
 from evalsense.constants import DEFAULT_VERSION_NAME, DATA_PATH
 from evalsense.datasets.dataset_config import DatasetConfig, OnlineSource
 from evalsense.utils.files import to_safe_filename, download_file
+
+
+_FeaturePath = tuple[str | None, ...]
+
+
+def _class_label_mappings(
+    feature: Any, path: _FeaturePath = ()
+) -> Iterator[tuple[_FeaturePath, tuple[str, ...]]]:
+    """Collect ordered class names using structural, collision-free paths."""
+    if isinstance(feature, ClassLabel):
+        yield path, tuple(feature.names)
+    elif isinstance(feature, dict):
+        for name, child in feature.items():
+            yield from _class_label_mappings(child, (*path, name))
+    elif isinstance(feature, (Sequence, LargeList)):
+        child = getattr(feature, "feature")
+        if type(feature) is Sequence and isinstance(child, dict):
+            # Datasets 3.x stores Sequence(dict) as a struct of lists. In 4.x
+            # this is already a dict; a real List(dict) remains a list of structs.
+            for name, nested in child.items():
+                yield from _class_label_mappings(nested, (*path, name, None))
+        else:
+            yield from _class_label_mappings(child, (*path, None))
+    elif isinstance(feature, (list, tuple)) and feature:
+        yield from _class_label_mappings(feature[0], (*path, None))
+
+
+def _feature_path(path: _FeaturePath) -> str:
+    return "".join("[]" if part is None else f"[{part!r}]" for part in path)
+
+
+def _validate_class_labels(splits: DatasetDict) -> None:
+    """Reject casts that would change or discard a categorical codebook."""
+    if len(splits) < 2:
+        return
+    first_split = next(iter(splits))
+    reference = dict(_class_label_mappings(splits[first_split].features))
+    for split, dataset in splits.items():
+        if split == first_split:
+            continue
+        current = dict(_class_label_mappings(dataset.features))
+        for path in sorted(reference.keys() | current.keys(), key=_feature_path):
+            if reference.get(path) != current.get(path):
+                raise ValueError(
+                    f"Incompatible ClassLabel feature {_feature_path(path)} "
+                    f"between splits {first_split!r} and {split!r}. "
+                    "Every selected split must declare this categorical feature "
+                    "with the same class names in the same order. "
+                    "Use load_as_dict=True to retain separate mappings, or "
+                    "explicitly align labels by class name before concatenation."
+                )
 
 
 @total_ordering
@@ -305,6 +365,10 @@ class DatasetManager(Protocol):
 
         Returns:
             (Dataset | DatasetDict): The loaded dataset.
+
+        Raises:
+            ValueError: Selected splits have incompatible ClassLabel mappings
+                when loading as a single dataset.
         """
         # Return quickly if we already have the dataset cached
         if not load_as_dict and self.dataset is not None and not force_retrieve:
@@ -338,6 +402,9 @@ class DatasetManager(Protocol):
             if cache:
                 self.dataset_dict = hf_dataset
             return hf_dataset
+
+        # Validate every selected schema before any cast can change label meaning.
+        _validate_class_labels(hf_dataset)
 
         # Concatenate the splits and return the data as a single Dataset object
         hf_dataset = concatenate_datasets(

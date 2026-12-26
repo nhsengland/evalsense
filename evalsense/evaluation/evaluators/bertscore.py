@@ -14,6 +14,7 @@ from inspect_ai.solver import TaskState
 from inspect_ai.util import concurrency
 
 from evalsense.evaluation import Evaluator, ScoreCalculator
+from evalsense.evaluation.evaluators._references import reference_input
 from evalsense.evaluation.metric_implementation import MetricImplementation
 
 
@@ -90,11 +91,11 @@ def _encoded_length(tokenizer: Any, text: str) -> int:
 
 
 def _validate_pairwise_idf(idf: bool) -> None:
-    """Do not estimate corpus weights from the single pair supplied to compute."""
+    """Do not estimate corpus weights from the single sample supplied to compute."""
     if idf is not False:
         raise ValueError(
             "BERTScore IDF weighting requires a reference corpus. "
-            "This evaluator scores one pair at a time and supports only idf=False. "
+            "This evaluator scores one sample at a time and supports only idf=False. "
             "Automatic IDF and precomputed IDF dictionaries are not supported "
             "by this backend; use a corpus-aware BERTScore scorer for IDF weighting."
         )
@@ -127,7 +128,7 @@ class BertScoreCalculator(ScoreCalculator):
     chunk scores. Increasing batch_size does not extend the context limit.
 
     This per-sample implementation rejects IDF weighting because corpus
-    weights cannot be estimated from a single reference. Only idf=False
+    weights cannot be estimated from one sample. Only idf=False
     is supported.
     """
 
@@ -164,7 +165,7 @@ class BertScoreCalculator(ScoreCalculator):
         self._length_context: tuple[str, bool, Any, int | None] | None = None
 
     def _validate_input_lengths(
-        self, prediction: str, reference: str, use_fast_tokenizer: bool
+        self, prediction: str, reference: str | list[str], use_fast_tokenizer: bool
     ) -> None:
         context = self._length_context
         if context is None or context[:2] != (self.model_type, use_fast_tokenizer):
@@ -172,7 +173,8 @@ class BertScoreCalculator(ScoreCalculator):
             context = (self.model_type, use_fast_tokenizer, tokenizer, limit)
             self._length_context = context
         _, _, tokenizer, limit = context
-        for source, text in (("prediction", prediction), ("reference", reference)):
+
+        def check(source: str, text: str) -> None:
             count = _encoded_length(tokenizer, text)
             if limit is not None and count > limit:
                 # Do not echo clinical text into logs or error messages.
@@ -183,13 +185,17 @@ class BertScoreCalculator(ScoreCalculator):
                     "segmentation strategy."
                 )
 
+        check("prediction", prediction)
+        for answer in [reference] if isinstance(reference, str) else reference:
+            check("reference", answer)
+
     @override
     def calculate(
         self,
         *,
         prediction: str,
         input: str | None = None,
-        reference: str | None = None,
+        reference: str | list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         verbose=False,
         device=None,
@@ -206,7 +212,7 @@ class BertScoreCalculator(ScoreCalculator):
         Args:
             prediction (str): The text of the prediction from the model.
             input (str, optional): The text of the model input. Ignored for BERTScore.
-            reference (str, optional): The text of the reference input to compare against.
+            reference (str | list[str], optional): One answer or a list of alternatives.
             metadata (dict[str, Any], optional): Metadata for the evaluation. Ignored for BERTScore.
             verbose (bool): Whether to turn on verbose mode.
             device (str, optional): The device to use for computing the contextual embeddings.
@@ -232,6 +238,7 @@ class BertScoreCalculator(ScoreCalculator):
         # Validate public IDF configuration before loading tokenizer resources.
         _validate_pairwise_idf(self.idf)
         _validate_pairwise_idf(kwargs.get("idf", False))
+        reference = reference_input(reference)
         self._validate_input_lengths(prediction, reference, use_fast_tokenizer)
         predictions = [prediction]
         references = [reference]
@@ -270,7 +277,7 @@ class BertScoreCalculator(ScoreCalculator):
         *,
         prediction: str,
         input: str | None = None,
-        reference: str | None = None,
+        reference: str | list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         verbose=False,
         device=None,
@@ -287,7 +294,7 @@ class BertScoreCalculator(ScoreCalculator):
         Args:
             prediction (str): The text of the prediction from the model.
             input (str | None): The text of the model input. Ignored for BERTScore.
-            reference (str, optional): The text of the reference input to compare against.
+            reference (str | list[str], optional): One answer or a list of alternatives.
             metadata (dict[str, Any] | None): Metadata for the evaluation. Ignored for BERTScore.
             verbose (bool): Whether to turn on verbose mode.
             device (str | None): The device to use for computing the contextual embeddings.
@@ -342,7 +349,9 @@ def get_bertscore_evaluator(
     """
     Returns a BERTScore evaluator.
 
-    Both texts are checked against any finite tokenizer/model limit, including
+    For multiple valid answers, BERTScore selects the highest precision, recall
+    and F1 independently. Each answer and the prediction are checked separately
+    against any finite tokenizer/model limit, including
     special tokens. XLNet's explicit no-fixed-limit declaration is supported;
     unknown configurations still fail. See BertScoreCalculator for the length
     policy and backend constraints. No automatic truncation is performed.
@@ -387,6 +396,7 @@ def get_bertscore_evaluator(
     """
     cache_parameters = {
         "method": "bertscore",
+        "reference_policy": "max_per_component",
         "metrics": metrics,
         "model_type": model_type,
         "lang": lang,
@@ -443,7 +453,7 @@ def get_bertscore_evaluator(
 
             return await calculator.calculate_async(
                 prediction=state.output.completion,
-                reference=target.text,
+                reference=list(target),
                 verbose=verbose,
                 device=device,
                 batch_size=batch_size,
