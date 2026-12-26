@@ -12,6 +12,7 @@ from inspect_ai.scorer import Score
 
 from evalsense.evaluation import Evaluator, ResultRecord
 from evalsense.evaluation.evaluators import get_qags_evaluator
+from evalsense.evaluation.judge_prompt import PROTOCOL
 from evalsense.generation import ModelConfig
 from evalsense.workflow import Pipeline, Project
 from test_metric_implementation import experiment, source_log
@@ -30,6 +31,8 @@ def evaluator_pair(
         current,
         cache_parameters={
             "method": "qags",
+            "judge_input_protocol": PROTOCOL,
+            "input_screen": None,
             "config": {"implementation": type(config), "parameters": vars(config)},
             "metrics": None,
         },
@@ -107,6 +110,8 @@ class QagsProtocolTests(unittest.TestCase):
                     },
                 )
                 assert score.metadata
+                self.assertEqual(score.metadata["judge_input_protocol"], PROTOCOL)
+                self.assertFalse(score.metadata["judge_input_screening"])
                 self.assertEqual(
                     score.metadata["evaluation_protocol"], "evalsense.qags-derived.v3"
                 )
