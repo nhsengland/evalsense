@@ -71,6 +71,7 @@ nav:
   - Home: index.md
   - Result management: result-management.md
   - Categorical dataset splits: categorical-dataset-splits.md
+  - Configurable judge prompts: judge-prompts.md
   - API Reference:
       - Datasets:
           - datasets: api-reference/datasets/base.md
