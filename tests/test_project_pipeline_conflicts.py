@@ -4,7 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from inspect_ai.dataset import MemoryDataset, Sample
-from inspect_ai.log import EvalConfig, EvalDataset, EvalLog, EvalSpec, write_eval_log
+from inspect_ai.log import EvalConfig, EvalDataset, EvalLog, EvalSpec, read_eval_log, write_eval_log
 from inspect_ai.scorer import exact
 from inspect_ai.solver import generate
 
@@ -27,10 +27,10 @@ class ProjectPipelineConflictTests(ProjectConcurrencyFixture):
         self.evaluation = self.experiment.evaluation_record
         self.pipeline = Pipeline(self.experiment, self.first)
 
-    def generate(self):
+    def generate(self, force=False):
         self.pipeline._generate_on_dataset(
             self.experiment, MemoryDataset([Sample(input="test")]),
-            force_rerun=False, eval_kwargs=None, eval_retry_kwargs=None,
+            force_rerun=force, eval_kwargs=None, eval_retry_kwargs=None,
         )
 
     def write_generation(self, project, name):
@@ -52,6 +52,75 @@ class ProjectPipelineConflictTests(ProjectConcurrencyFixture):
             keep_previous_log=True,
         )
         return path
+
+    def replacement_log(self, *, tasks, log_dir, **kwargs):
+        path = Path(log_dir) / "replacement.json"
+        write_eval_log(
+            EvalLog(
+                status="success",
+                eval=EvalSpec(
+                    created="2026-01-02T00:00:00Z",
+                    task=tasks.name,
+                    model="mockllm/model",
+                    dataset=EvalDataset(),
+                    config=EvalConfig(),
+                    metadata=tasks.metadata,
+                ),
+                samples=[],
+            ),
+            location=str(path),
+        )
+        return [read_eval_log(str(path))]
+
+    def test_forced_replacement_cannot_overwrite_a_concurrent_success(self):
+        original = self.write_generation(self.first, "original.json")
+        observed = []
+
+        def complete_after_peer(**kwargs):
+            observed.append(self.second.get_record(self.generation))
+            self.write_generation(self.second, "winner.json")
+            # Seeing the peer's result must not refresh this attempt's revision.
+            self.first.get_record(self.generation)
+            return self.replacement_log(**kwargs)
+
+        with (
+            patch("evalsense.workflow.pipeline.eval", side_effect=complete_after_peer),
+            self.assertRaises(ProjectConflictError),
+        ):
+            self.generate(force=True)
+        self.assertEqual(
+            observed, [ResultRecord(status="success", log_location=str(original))]
+        )
+        winner = self.second.generation_log_path / "winner.json"
+        reopened = Project("concurrent")
+        self.assertEqual(
+            reopened.get_record(self.generation),
+            ResultRecord(status="success", log_location=str(winner)),
+        )
+        self.assertIsNotNone(reopened.get_log(self.generation))
+
+    def test_metadata_failure_keeps_previous_generation_and_evaluation(self):
+        original = self.write_generation(self.first, "2026_original.json")
+        with patch("evalsense.workflow.pipeline.score", side_effect=lambda log, **kw: log):
+            self.pipeline.evaluate(show_progress=False)
+        records = self.first.records.model_copy(deep=True)
+        metadata = self.metadata.read_bytes()
+        contents = original.read_bytes()
+        with (
+            patch("evalsense.workflow.pipeline.eval", side_effect=self.replacement_log) as run,
+            patch.object(self.first, "_write_metadata", side_effect=OSError("disk full")),
+            self.assertRaisesRegex(OSError, "disk full"),
+        ):
+            self.generate(force=True)
+        run.assert_called_once()
+        self.assertEqual(self.first.records, records)
+        reopened = Project("concurrent")
+        self.assertEqual(reopened.records, records)
+        self.assertEqual(self.metadata.read_bytes(), metadata)
+        self.assertEqual(original.read_bytes(), contents)
+        self.assertIsNotNone(reopened.get_log(self.evaluation))
+        attempt = Path(run.call_args.kwargs["log_dir"]) / "replacement.json"
+        self.assertIn(attempt, reopened.get_untracked_log_paths("generation"))
 
     def test_generation_completion_does_not_replace_peer_success(self):
         winner = ResultRecord(status="success", error_message="peer")
