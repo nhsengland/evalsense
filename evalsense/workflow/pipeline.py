@@ -13,6 +13,7 @@ from evalsense.evaluation import (
     ExperimentBatchConfig,
     ExperimentConfig,
     ExperimentDefinitions,
+    GenerationRecord,
     ResultRecord,
     ScorerFactory,
 )
@@ -169,8 +170,8 @@ class Pipeline:
         force_rerun: bool,
         eval_kwargs: dict[str, Any] | None,
         eval_retry_kwargs: dict[str, Any] | None,
-    ):
-        """Generates the results for a given dataset and experiment.
+    ) -> bool:
+        """Return whether this run has a generation available for scoring.
 
         Args:
             experiment (ExperimentConfig): The experiment configuration.
@@ -185,9 +186,10 @@ class Pipeline:
         """
         record_key = experiment.generation_record
         prev_record, expected_revision = self.project._get_record_snapshot(record_key)
-        if prev_record is not None and prev_record.status == "success" and not force_rerun:
+        replacing_success = prev_record is not None and prev_record.status == "success"
+        if replacing_success and not force_rerun:
             logger.info("Generation completed in another operation; skipping.")
-            return
+            return True
         generation_id = fingerprint(record_key)
         attempt_dir = self.project.generation_log_path / generation_id / uuid4().hex
         attempt_dir.mkdir(parents=True)
@@ -228,15 +230,18 @@ class Pipeline:
                 ):
                     previous_log = candidate
 
-        # Claim this attempt before running the model, retaining a fixed revision.
-        started = (
-            prev_record.model_copy(update={"status": "started"})
-            if previous_log is not None and prev_record is not None else ResultRecord()
-        )
-        expected_revision = self.project.update_record(
-            record_key, started, keep_previous_log=True,
-            expected_revision=expected_revision,
-        )
+        # Keep a successful result visible while its replacement runs. Commit
+        # against the original revision so a concurrent writer cannot be lost.
+        if not replacing_success:
+            started = (
+                prev_record.model_copy(update={"status": "started"})
+                if previous_log is not None and prev_record is not None
+                else ResultRecord()
+            )
+            expected_revision = self.project.update_record(
+                record_key, started, keep_previous_log=True,
+                expected_revision=expected_revision,
+            )
         try:
             if previous_log is None:
                 eval_logs = eval(
@@ -257,6 +262,13 @@ class Pipeline:
             raise
         except (Exception, KeyboardInterrupt) as exc:
             message = str(exc) or type(exc).__name__
+            if replacing_success:
+                logger.error(
+                    f"Forced generation failed. Keeping the previous result: {message}"
+                )
+                if isinstance(exc, KeyboardInterrupt):
+                    raise
+                return False
             recovered = self.project._recover_generation_log(
                 attempt_dir, inspect_task.name, generation_id
             )
@@ -278,7 +290,7 @@ class Pipeline:
             logger.error(f"Generation failed: {message}")
             if isinstance(exc, KeyboardInterrupt):
                 raise
-            return
+            return False
 
         # Check generation status and update the project record
         status = "error"
@@ -314,17 +326,38 @@ class Pipeline:
             elif eval_log.status == "success":
                 status = "success"
                 error_message = None
+        if replacing_success:
+            if status != "success":
+                logger.warning("Keeping the previous successful generation.")
+                return False
+            # A successful in-memory result alone cannot replace a usable log.
+            saved = self.project._recover_generation_log(
+                attempt_dir, inspect_task.name, generation_id
+            )
+            if (
+                saved is None
+                or saved.status != "success"
+                or saved.location != log_location
+                or saved.eval.task_id != eval_logs[0].eval.task_id
+                or saved.eval.run_id != eval_logs[0].eval.run_id
+            ):
+                logger.error(
+                    "Could not verify the replacement log. Keeping the previous result."
+                )
+                return False
         self.project.update_record(
             record_key,
             ResultRecord(
                 status=status, error_message=error_message, log_location=log_location
             ),
+            keep_previous_log=replacing_success,
             expected_revision=expected_revision,
         )
         if status == "success":
             logger.info(
                 f"✅  Generation for {record_key.label} completed successfully."
             )
+        return status == "success"
 
     def generate(
         self,
@@ -350,6 +383,20 @@ class Pipeline:
                 to pass to the Inspect eval function for retrying failed tasks.
                 Defaults to empty dictionary when None.
         """
+        self._generate(
+            show_progress, force_rerun, force_reload, eval_kwargs, eval_retry_kwargs
+        )
+
+    def _generate(
+        self,
+        show_progress: bool,
+        force_rerun: bool,
+        force_reload: bool,
+        eval_kwargs: dict[str, Any] | None,
+        eval_retry_kwargs: dict[str, Any] | None,
+    ) -> set[GenerationRecord]:
+        """Return the keys that failed during this invocation only."""
+        failed: set[GenerationRecord] = set()
         for experiment in tqdm(
             self.generation_experiments,
             disable=not show_progress,
@@ -395,15 +442,18 @@ class Pipeline:
 
             self._load_model(experiment.model_config)
 
-            self._generate_on_dataset(
+            succeeded = self._generate_on_dataset(
                 experiment,
                 inspect_dataset,
                 force_rerun=force_rerun,
                 eval_kwargs=eval_kwargs,
                 eval_retry_kwargs=eval_retry_kwargs,
             )
+            if not succeeded:
+                failed.add(experiment.generation_record)
         self._cleanup_active_model()
         logger.info("✨  Generation tasks completed.")
+        return failed
 
     def evaluate(
         self,
@@ -423,10 +473,21 @@ class Pipeline:
                 to the Inspect score function. Defaults to empty dictionary when
                 None.
         """
+        self._evaluate(show_progress, force_rerun, score_kwargs, failed=set())
+
+    def _evaluate(
+        self,
+        show_progress: bool,
+        force_rerun: bool,
+        score_kwargs: dict[str, Any] | None,
+        failed: set[GenerationRecord],
+    ) -> None:
+        # A retained success belongs to an earlier run, not this attempt.
         experiments_to_evaluate = [
             experiment
             for experiment in self.evaluation_experiments
             if experiment.evaluator is not None
+            and (not failed or experiment.generation_record not in failed)
         ]
         for experiment in tqdm(
             experiments_to_evaluate,
@@ -581,14 +642,15 @@ class Pipeline:
                 to the Inspect score function. Defaults to empty dictionary when
                 None.
         """
-        self.generate(
+        failed = self._generate(
             show_progress=show_progress,
             force_rerun=force_rerun,
             force_reload=force_reload,
             eval_kwargs=eval_kwargs,
             eval_retry_kwargs=eval_retry_kwargs,
         )
-        self.evaluate(
+        self._evaluate(
+            failed=failed,
             show_progress=show_progress,
             force_rerun=force_rerun,
             score_kwargs=score_kwargs,
