@@ -141,6 +141,42 @@ class EvaluationRerunTests(unittest.TestCase):
         self.assertEqual(summary["tracked_accuracy/mean"].to_list(), [score])
         return source
 
+    def test_failed_forced_generation_preserves_the_registered_log(self):
+        with self.fixture(["yes"]) as fixture:
+            fixture.generate("json")
+            key = fixture.experiment.generation_record
+            before = fixture.project.get_record(key)
+            path = fixture.generation_path()
+            contents = path.read_bytes()
+            with patch(
+                "evalsense.workflow.pipeline.eval", side_effect=RuntimeError("offline")
+            ) as attempt:
+                fixture.generate("json", force=True)
+            attempt.assert_called_once()
+            fixture.reopen()
+            self.assertEqual(fixture.project.get_record(key), before)
+            self.assertEqual(path.read_bytes(), contents)
+            self.assertIsNotNone(fixture.project.get_log(key))
+
+    def test_failed_forced_run_does_not_score_the_previous_generation(self):
+        with self.fixture(["yes", "no"]) as fixture:
+            fixture.run("eval")
+            source = self.assert_result(fixture, "yes", 1.0)
+            with patch("evalsense.workflow.pipeline.eval", return_value=[]) as attempt:
+                fixture.run("eval", force=True)
+            attempt.assert_called_once()
+            fixture.reopen()
+            self.assertEqual(fixture.scored, ["yes"])
+            self.assertEqual(self.assert_result(fixture, "yes", 1.0), source)
+
+            fixture.run("eval")
+            self.assertEqual(fixture.generated, ["yes"])
+            self.assertEqual(fixture.scored, ["yes"])
+            fixture.run("eval", force=True)
+            fixture.reopen()
+            self.assertEqual(fixture.scored, ["yes", "no"])
+            self.assertNotEqual(self.assert_result(fixture, "no", 0.0), source)
+
     def test_cached_evaluation_and_forced_rescore_keep_generation_unchanged(self):
         for log_format in ("json", "eval"):
             with self.subTest(log_format=log_format), self.fixture(["yes"]) as fixture:
