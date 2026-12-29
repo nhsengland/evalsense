@@ -1,5 +1,51 @@
 # Result management
 
+## Reading the outcome of a run
+
+The Web UI reports generation and evaluation counts for the run you just
+requested. An exception during scoring can be recorded without stopping the
+rest of the batch. Check the status above the counts before using the results.
+
+- **Completed successfully** means every requested evaluation has a new or
+  reusable result and no requested stage was incomplete.
+- **Partially completed** means some scores are available but some work was
+  unsuccessful or skipped. Check the affected experiments before comparing
+  scores. For a meta-evaluation, check that every required tier is present.
+- **Failed** means no requested evaluation completed. If every evaluation
+  was cancelled, the Web UI reports cancellation. A generation-only run with
+  no requested scores has a separate message.
+
+For example, if two evaluators share a generation and one scorer fails, the
+counts show one successful generation, one successful evaluation and one
+failed evaluation. A successful generation alone does not count as a score.
+
+```python
+summary = pipeline.run()
+scores = summary.evaluations
+print(scores.succeeded, scores.reused, scores.failed, scores.cancelled, scores.skipped)
+if scores.incomplete or summary.generations.incomplete:
+    print("Check the project records before using these results.")
+```
+
+`Pipeline.run()` returns an `ExecutionSummary`. Its `generations` and
+`evaluations` are separate `StageSummary` objects. Calling `generate()` or
+`evaluate()` separately returns just that stage's summary. Callers that ignore
+the return value can continue to do so.
+
+| Count | Meaning |
+| --- | --- |
+| `succeeded` | A new result completed successfully. |
+| `reused` | An existing successful result was reused. |
+| `failed` | An attempt failed or did not produce a valid result. |
+| `cancelled` | Inspect reported a cancelled attempt. |
+| `skipped` | A requested evaluation could not start, for example because generation failed. |
+
+Each distinct record is counted once per stage. `completed` adds new and
+reused successes. `incomplete` adds failures, cancellations and skips. These
+counts describe the current invocation, not all the records in the project.
+For details, inspect the project records and logs. If an exception propagates
+out of the pipeline, the call raises instead of returning a summary.
+
 ## Cache identity
 
 Display names are not sufficient cache keys. Generation records now also include

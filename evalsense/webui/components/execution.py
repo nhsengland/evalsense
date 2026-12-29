@@ -4,16 +4,43 @@ import gradio as gr
 from evalsense.webui.execution import execute_evaluation
 from evalsense.webui.state import AppState
 from evalsense.webui.utils import setup_listeners
+from evalsense.workflow import ExecutionSummary, StageSummary
 
 
-def run_evaluation(state: AppState):
+def _counts(stage: StageSummary) -> str:
+    return (
+        f"{stage.succeeded} succeeded, {stage.reused} reused, "
+        f"{stage.failed} failed, {stage.cancelled} cancelled, {stage.skipped} skipped"
+    )
+
+
+def _evaluation_status(summary: ExecutionSummary) -> str:
+    scores = summary.evaluations
+    if not scores.completed and summary.generations.incomplete:
+        headline = "❌ Evaluation failed. Generation did not complete."
+    elif not scores.completed and not scores.incomplete:
+        headline = "⚠️ No evaluations were requested."
+    elif scores.cancelled and not (scores.completed or scores.failed or scores.skipped):
+        headline = "⚠️ Evaluation cancelled."
+    elif not scores.completed:
+        headline = "❌ Evaluation failed. No evaluations completed."
+    elif scores.incomplete or summary.generations.incomplete:
+        headline = "⚠️ Evaluation partially completed."
+    else:
+        headline = "✅ Evaluation completed successfully."
+    return (
+        f"{headline}\nGenerations: {_counts(summary.generations)}"
+        f"\nEvaluations: {_counts(scores)}"
+    )
+
+
+def run_evaluation(state: AppState) -> str:
     try:
-        execute_evaluation(state)
+        return _evaluation_status(execute_evaluation(state))
     except Exception as e:
         gr.Warning(f"Error during evaluation: {type(e).__name__}: {e}")
         traceback.print_exc()
         return f"❌ Evaluation failed with an error:\n{type(e).__name__}: {e}"
-    return "✅ Evaluation completed successfully."
 
 
 def execution_tab(state: gr.State):

@@ -1,5 +1,8 @@
 # :material-pipe: Workflow
 
+See [Reading the outcome of a run](../../result-management.md#reading-the-outcome-of-a-run)
+for pipeline return values and Web UI status messages.
+
 ## Preserved project logs
 
 Opening an existing `Project` preserves untracked generation and evaluation

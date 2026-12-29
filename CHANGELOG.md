@@ -72,11 +72,14 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Check model and judge options before records or model calls, including after mutation. UI validation errors no longer echo input; unsafe legacy UI configurations are hidden.
 - Prevent incomplete two-tier and undefined meta-evaluation correlations from silently inflating the reported mean. Report failed/missing logs and unestimable intervals.
 - Prevent BERTScore from fitting IDF weights to a single reference or silently ignoring a supplied IDF dictionary.
+- Report failed and partial evaluations in the Web UI using per-run pipeline counts for new, reused, failed, cancelled and skipped work.
+- Record a failed evaluation when scoring returns no log, so the batch can continue and the result can be retried.
 - Show the standard evaluation summary in the web UI when logs contain aggregate metrics only. If correlations fail validation, keep the summary visible and report the reason.
 
 ### Documentation
 - Explain how to score repeated generations with corpus BLEU and identify pooled results.
 - Explain preserved untracked logs, read-only inspection, deliberate recovery and the safeguards and limits of explicit cleanup.
+- Explain per-run generation and evaluation counts, partial results and cache hits in the Web UI.
 - Explain project conflict handling, revision expectations, legacy metadata, lifecycle checks and the limits of metadata transactions.
 - Explain generation source provenance, rerun and rescore behaviour, and refreshing evaluations whose saved source is missing or outdated.
 - Explain how ROUGE, BLEU and BERTScore handle alternative answers and how to rescore saved generations (#56).
