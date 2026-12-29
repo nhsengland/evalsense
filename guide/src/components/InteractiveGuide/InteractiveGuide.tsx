@@ -9,7 +9,10 @@ import QuestionStep from "../QuestionStep/QuestionStep";
 import SuggestionStep from "../SuggestionStep/SuggestionStep";
 import SummaryReport from "@site/src/components/SummaryReport/SummaryReport";
 import WelcomeStep from "../WelcomeStep/WelcomeStep";
-import { filterAndRankMethods } from "@site/src/utils/evaluationLogic";
+import {
+  filterAndRankMethods,
+  getEligibleSelections,
+} from "@site/src/utils/evaluationLogic";
 import {
   saveGuideState,
   loadGuideState,
@@ -25,7 +28,7 @@ import {
   Snackbar,
 } from "@mui/material";
 import ReplayIcon from "@mui/icons-material/Replay";
-import { ImportanceRating } from "@site/src/types/evaluation.types";
+import { GuideAnswers } from "@site/src/types/evaluation.types";
 
 const getQuestionConfig = (qId) => questionnaireData.questions[qId];
 
@@ -99,9 +102,20 @@ export default function InteractiveGuide() {
 
   const handleAnswerChange = (
     questionId: string,
-    answer: string | string[] | ImportanceRating[],
+    answer: GuideAnswers[string],
   ) => {
-    updateState({ answers: { ...answers, [questionId]: answer } });
+    setGuideState((previous) => {
+      const answers = { ...previous.answers, [questionId]: answer };
+      const selectedMethods = getEligibleSelections(
+        answers,
+        previous.selectedMethodIds,
+      );
+      return {
+        ...previous,
+        answers,
+        selectedMethodIds: selectedMethods.map((method) => method.id),
+      };
+    });
   };
 
   const handleSelectMethod = (methodId) => {
