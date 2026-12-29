@@ -79,6 +79,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 ### Documentation
 - Explain how to score repeated generations with corpus BLEU and identify pooled results.
 - Explain preserved untracked logs, read-only inspection, deliberate recovery and the safeguards and limits of explicit cleanup.
+- Explain per-run generation and evaluation counts, partial results and cache hits in the Web UI.
 - Explain project conflict handling, revision expectations, legacy metadata, lifecycle checks and the limits of metadata transactions.
 - Explain generation source provenance, rerun and rescore behaviour, and refreshing evaluations whose saved source is missing or outdated.
 - Explain how ROUGE, BLEU and BERTScore handle alternative answers and how to rescore saved generations (#56).
