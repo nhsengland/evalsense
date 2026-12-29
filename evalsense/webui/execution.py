@@ -14,7 +14,7 @@ from evalsense.generation import ModelConfig, GenerationSteps
 from evalsense.tasks.task_preprocessor import DefaultTaskPreprocessor
 from evalsense.webui.configurators import EvaluatorConfigurator
 from evalsense.webui.state import AppState
-from evalsense.workflow import Pipeline, Project
+from evalsense.workflow import ExecutionSummary, Pipeline, Project
 from evalsense.utils.cache import fingerprint
 
 
@@ -72,7 +72,7 @@ def get_evaluators(state: AppState) -> list[Evaluator]:
     return evaluators
 
 
-def execute_standard_evaluation(state: AppState):
+def execute_standard_evaluation(state: AppState) -> ExecutionSummary:
     """Executes a standard evaluation for the given application state.
 
     Args:
@@ -106,10 +106,10 @@ def execute_standard_evaluation(state: AppState):
     )
     project = Project(name=state["project_name"])
     pipeline = Pipeline(experiments=experiment_config, project=project)
-    pipeline.run()
+    return pipeline.run()
 
 
-def execute_meta_evaluation(state: AppState):
+def execute_meta_evaluation(state: AppState) -> ExecutionSummary:
     """Executes a meta-evaluation based on the current application state.
 
     Args:
@@ -184,16 +184,15 @@ def execute_meta_evaluation(state: AppState):
     )
     project = Project(name=state["project_name"])
     pipeline = Pipeline(experiments=experiment_config, project=project)
-    pipeline.run()
+    return pipeline.run()
 
 
-def execute_evaluation(state: AppState):
+def execute_evaluation(state: AppState) -> ExecutionSummary:
     """Executes the evaluation based on the current application state.
 
     Args:
         state (AppState): The current application state.
     """
     if state["is_meta_eval"]:
-        execute_meta_evaluation(state)
-    else:
-        execute_standard_evaluation(state)
+        return execute_meta_evaluation(state)
+    return execute_standard_evaluation(state)
