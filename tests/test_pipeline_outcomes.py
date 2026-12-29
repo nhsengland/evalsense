@@ -38,3 +38,22 @@ class PipelineOutcomeTests(unittest.TestCase):
         self.assertEqual(first.evaluations.failed, 1)
         self.assertEqual(self.fixture.generated, ["yes"])
         self.assertEqual(self.fixture.scored, ["yes", "yes"])
+
+    def test_missing_score_log_records_failure_and_allows_retry(self):
+        pipeline = self.fixture.pipeline
+        pipeline.generate(show_progress=False, eval_kwargs=self.options)
+        generation = self.fixture.generation_path().read_bytes()
+        with patch("evalsense.workflow.pipeline.score", return_value=None):
+            summary = pipeline.evaluate(show_progress=False)
+        self.assertEqual(summary, StageSummary(failed=1))
+        self.fixture.reopen()
+        result = self.fixture.project.get_record(self.fixture.experiment.evaluation_record)
+        assert result is not None
+        self.assertEqual(result.status, "error")
+        self.assertIsNone(result.log_location)
+        self.assertIn("No log returned", result.error_message or "")
+        self.assertEqual(self.fixture.generation_path().read_bytes(), generation)
+        self.assertEqual(
+            self.fixture.pipeline.evaluate(show_progress=False), StageSummary(succeeded=1)
+        )
+        self.assertEqual(self.fixture.generated, ["yes"])

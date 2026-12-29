@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from inspect_ai import Task, eval, eval_retry, score, task
 from inspect_ai.dataset import Dataset
-from inspect_ai.log import EvalLog, write_eval_log
+from inspect_ai.log import write_eval_log
 from inspect_ai.model import GenerateConfig, Model, get_model
 from tqdm.auto import tqdm
 
@@ -535,17 +535,18 @@ class Pipeline:
                     experiment.evaluation_record, expected_revision
                 )
                 exception = e
-            score_log = cast(EvalLog, score_log)
-            write_eval_log(score_log, location=score_log.location)
-
             # Check scoring status and update the project record
             status: Literal["success", "cancelled", "error"] = "error"
             error_message = "Unknown error"
             log_location = None
-            if not score_log:
-                error_message = "No log returned from evaluation."
-                logger.error("❌  Evaluation failed: no log returned from evaluation.")
+            if score_log is None:
+                error_message = (
+                    str(exception) if exception is not None
+                    else "No log returned from evaluation."
+                )
+                logger.error(f"❌  Evaluation failed: {error_message}")
             else:
+                write_eval_log(score_log, location=score_log.location)
                 log_location = score_log.location
                 if score_log.status == "error" or exception is not None:
                     if score_log.error is not None:
@@ -575,6 +576,7 @@ class Pipeline:
                     log_location=log_location,
                     source_generation=prev_record.source_generation,
                 ),
+                keep_previous_log=score_log is None,
                 expected_revision=expected_revision,
             )
             if status == "success":
