@@ -1,5 +1,6 @@
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Literal, cast
 from uuid import uuid4
 
 from inspect_ai import Task, eval, eval_retry, score, task
@@ -23,6 +24,35 @@ from evalsense.utils.files import to_safe_filename
 from evalsense.workflow.project import Project, ProjectConflictError
 
 logger = get_logger(__name__)
+
+
+@dataclass
+class StageSummary:
+    """Counts of distinct records requested in one generation or evaluation stage."""
+
+    succeeded: int = 0
+    reused: int = 0
+    failed: int = 0
+    cancelled: int = 0
+    skipped: int = 0
+
+    @property
+    def completed(self) -> int:
+        """Results available from this stage, including valid cache hits."""
+        return self.succeeded + self.reused
+
+    @property
+    def incomplete(self) -> int:
+        """Requests that did not yield a usable result."""
+        return self.failed + self.cancelled + self.skipped
+
+
+@dataclass
+class ExecutionSummary:
+    """Outcomes for one run, independent of older results in the project."""
+
+    generations: StageSummary
+    evaluations: StageSummary
 
 
 class Pipeline:
@@ -87,7 +117,9 @@ class Pipeline:
     @property
     def evaluation_experiments(self):
         """Returns unique evaluation stages of the experiments."""
-        experiments = {e.evaluation_record: e for e in self.experiments}
+        experiments = {
+            e.evaluation_record: e for e in self.experiments if e.evaluator is not None
+        }
         experiments_list = list(experiments.values())
         if not self._maintain_order:
             # Sort experiments to minimise model loads
@@ -169,8 +201,8 @@ class Pipeline:
         force_rerun: bool,
         eval_kwargs: dict[str, Any] | None,
         eval_retry_kwargs: dict[str, Any] | None,
-    ):
-        """Generates the results for a given dataset and experiment.
+    ) -> Literal["success", "reused", "cancelled", "error"]:
+        """Return the outcome of this generation attempt.
 
         Args:
             experiment (ExperimentConfig): The experiment configuration.
@@ -187,7 +219,7 @@ class Pipeline:
         prev_record, expected_revision = self.project._get_record_snapshot(record_key)
         if prev_record is not None and prev_record.status == "success" and not force_rerun:
             logger.info("Generation completed in another operation; skipping.")
-            return
+            return "reused"
         generation_id = fingerprint(record_key)
         attempt_dir = self.project.generation_log_path / generation_id / uuid4().hex
         attempt_dir.mkdir(parents=True)
@@ -278,10 +310,10 @@ class Pipeline:
             logger.error(f"Generation failed: {message}")
             if isinstance(exc, KeyboardInterrupt):
                 raise
-            return
+            return "error"
 
-        # Check generation status and update the project record
-        status = "error"
+        # Report cancellation separately without changing stored record semantics.
+        status: Literal["success", "cancelled", "error"] = "error"
         error_message = "Unknown error"
         log_location = None
         if len(eval_logs) != 1:
@@ -304,6 +336,7 @@ class Pipeline:
                     error_message = eval_log.error.message
                 logger.error(f"❌  Generation failed due to an error: {error_message}")
             elif eval_log.status == "cancelled":
+                status = "cancelled"
                 error_message = "Generation was cancelled."
                 logger.error("❌  Generation was cancelled.")
             elif eval_log.status == "started":
@@ -317,7 +350,9 @@ class Pipeline:
         self.project.update_record(
             record_key,
             ResultRecord(
-                status=status, error_message=error_message, log_location=log_location
+                status="error" if status == "cancelled" else status,
+                error_message=error_message,
+                log_location=log_location,
             ),
             expected_revision=expected_revision,
         )
@@ -325,6 +360,7 @@ class Pipeline:
             logger.info(
                 f"✅  Generation for {record_key.label} completed successfully."
             )
+        return status
 
     def generate(
         self,
@@ -333,8 +369,8 @@ class Pipeline:
         force_reload: bool = False,
         eval_kwargs: dict[str, Any] | None = None,
         eval_retry_kwargs: dict[str, Any] | None = None,
-    ):
-        """Runs the generation stage of the pipeline.
+    ) -> StageSummary:
+        """Run the generation stage and return counts for this invocation.
 
         Args:
             show_progress (bool, optional): Whether to show a progress bar.
@@ -350,6 +386,7 @@ class Pipeline:
                 to pass to the Inspect eval function for retrying failed tasks.
                 Defaults to empty dictionary when None.
         """
+        summary = StageSummary()
         for experiment in tqdm(
             self.generation_experiments,
             disable=not show_progress,
@@ -368,6 +405,7 @@ class Pipeline:
                 and prev_record.status == "success"
                 and not force_rerun
             ):
+                summary.reused += 1
                 logger.info("⏭️  Generation skipped — already completed.")
                 continue
 
@@ -395,23 +433,32 @@ class Pipeline:
 
             self._load_model(experiment.model_config)
 
-            self._generate_on_dataset(
+            outcome = self._generate_on_dataset(
                 experiment,
                 inspect_dataset,
                 force_rerun=force_rerun,
                 eval_kwargs=eval_kwargs,
                 eval_retry_kwargs=eval_retry_kwargs,
             )
+            if outcome == "success":
+                summary.succeeded += 1
+            elif outcome == "reused":
+                summary.reused += 1
+            elif outcome == "cancelled":
+                summary.cancelled += 1
+            else:
+                summary.failed += 1
         self._cleanup_active_model()
         logger.info("✨  Generation tasks completed.")
+        return summary
 
     def evaluate(
         self,
         show_progress: bool = True,
         force_rerun: bool = False,
         score_kwargs: dict[str, Any] | None = None,
-    ):
-        """Runs the evaluation stage of the pipeline.
+    ) -> StageSummary:
+        """Run the evaluation stage and return counts for this invocation.
 
         Args:
             show_progress (bool, optional): Whether to show a progress bar.
@@ -423,13 +470,9 @@ class Pipeline:
                 to the Inspect score function. Defaults to empty dictionary when
                 None.
         """
-        experiments_to_evaluate = [
-            experiment
-            for experiment in self.evaluation_experiments
-            if experiment.evaluator is not None
-        ]
+        summary = StageSummary()
         for experiment in tqdm(
-            experiments_to_evaluate,
+            self.evaluation_experiments,
             disable=not show_progress,
             desc="Experiment Evaluation",
         ):
@@ -443,18 +486,21 @@ class Pipeline:
                 init_eval_record_from_generations=True,
             )
             if prev_record is None or prev_record.log_location is None:
+                summary.skipped += 1
                 logger.error("❌  Evaluation skipped — no valid generations found.")
                 continue
             if prev_record.status == "success" and not force_rerun:
+                summary.reused += 1
                 logger.info("⏭️  Evaluation skipped — already completed.")
                 continue
 
             # Prepare the scorer
-            # Safe cast, as we filtered out any None evaluators above
+            # evaluation_experiments excludes generation-only configurations.
             evaluator = cast(Evaluator, experiment.evaluator)
             scorer = evaluator.scorer
             if isinstance(scorer, ScorerFactory):
                 if evaluator.model_config is None:
+                    summary.skipped += 1
                     logger.error(
                         "❌  Using ScorerFactory as a scorer for evaluation requires a "
                         "model config to specify the used model. Skipping evaluation."
@@ -467,6 +513,7 @@ class Pipeline:
                 experiment.evaluation_record, expected_revision,
             )
             if init_score_log is None:
+                summary.skipped += 1
                 logger.error(
                     "❌  Couldn't load initial evaluation log. Skipping evaluation."
                 )
@@ -492,7 +539,7 @@ class Pipeline:
             write_eval_log(score_log, location=score_log.location)
 
             # Check scoring status and update the project record
-            status = "error"
+            status: Literal["success", "cancelled", "error"] = "error"
             error_message = "Unknown error"
             log_location = None
             if not score_log:
@@ -509,6 +556,7 @@ class Pipeline:
                         f"❌  Evaluation failed due to an error: {error_message}"
                     )
                 elif score_log.status == "cancelled":
+                    status = "cancelled"
                     error_message = "Evaluation was cancelled."
                     logger.error("❌  Evaluation was cancelled.")
                 elif score_log.status == "success" and not self.project._matches_generation_source(
@@ -522,7 +570,7 @@ class Pipeline:
             self.project.update_record(
                 experiment.evaluation_record,
                 ResultRecord(
-                    status=status,
+                    status="error" if status == "cancelled" else status,
                     error_message=error_message,
                     log_location=log_location,
                     source_generation=prev_record.source_generation,
@@ -530,10 +578,15 @@ class Pipeline:
                 expected_revision=expected_revision,
             )
             if status == "success":
+                summary.succeeded += 1
                 logger.info(
                     f"✅  Evaluation for {experiment.evaluation_record.label} "
                     "completed successfully."
                 )
+            elif status == "cancelled":
+                summary.cancelled += 1
+            else:
+                summary.failed += 1
 
             # Perform cleanup if needed
             if evaluator.cleanup_fun is not None:
@@ -552,6 +605,7 @@ class Pipeline:
 
         self._cleanup_active_model()
         logger.info("✨  Evaluation tasks completed.")
+        return summary
 
     def run(
         self,
@@ -561,8 +615,8 @@ class Pipeline:
         eval_kwargs: dict[str, Any] | None = None,
         eval_retry_kwargs: dict[str, Any] | None = None,
         score_kwargs: dict[str, Any] | None = None,
-    ):
-        """Runs the pipeline.
+    ) -> ExecutionSummary:
+        """Run the pipeline and return generation and evaluation counts.
 
         Args:
             show_progress (bool, optional): Whether to show a progress bar.
@@ -581,15 +635,16 @@ class Pipeline:
                 to the Inspect score function. Defaults to empty dictionary when
                 None.
         """
-        self.generate(
+        generations = self.generate(
             show_progress=show_progress,
             force_rerun=force_rerun,
             force_reload=force_reload,
             eval_kwargs=eval_kwargs,
             eval_retry_kwargs=eval_retry_kwargs,
         )
-        self.evaluate(
+        evaluations = self.evaluate(
             show_progress=show_progress,
             force_rerun=force_rerun,
             score_kwargs=score_kwargs,
         )
+        return ExecutionSummary(generations, evaluations)
