@@ -2,12 +2,14 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 
 from datasets import Dataset, DatasetDict
+from inspect_ai import eval as inspect_eval
 from inspect_ai.model import ModelOutput
 from inspect_ai.scorer import Score, Scorer, Target, mean, scorer
 from inspect_ai.solver import Generate, Solver, TaskState, solver
@@ -140,6 +142,105 @@ class EvaluationRerunTests(unittest.TestCase):
         summary = TabularResultAnalyser(output_format="polars")(project)
         self.assertEqual(summary["tracked_accuracy/mean"].to_list(), [score])
         return source
+
+    def test_failed_forced_generation_preserves_the_registered_log(self):
+        with self.fixture(["yes"]) as fixture:
+            fixture.generate("json")
+            key = fixture.experiment.generation_record
+            before = fixture.project.get_record(key)
+            path = fixture.generation_path()
+            contents = path.read_bytes()
+            with patch(
+                "evalsense.workflow.pipeline.eval", side_effect=RuntimeError("offline")
+            ) as attempt:
+                fixture.generate("json", force=True)
+            attempt.assert_called_once()
+            fixture.reopen()
+            self.assertEqual(fixture.project.get_record(key), before)
+            self.assertEqual(path.read_bytes(), contents)
+            self.assertIsNotNone(fixture.project.get_log(key))
+
+    def test_failed_forced_run_does_not_score_the_previous_generation(self):
+        with self.fixture(["yes", "no"]) as fixture:
+            fixture.run("eval")
+            source = self.assert_result(fixture, "yes", 1.0)
+            with patch("evalsense.workflow.pipeline.eval", return_value=[]) as attempt:
+                fixture.run("eval", force=True)
+            attempt.assert_called_once()
+            fixture.reopen()
+            self.assertEqual(fixture.scored, ["yes"])
+            self.assertEqual(self.assert_result(fixture, "yes", 1.0), source)
+
+            fixture.run("eval")
+            self.assertEqual(fixture.generated, ["yes"])
+            self.assertEqual(fixture.scored, ["yes"])
+            fixture.run("eval", force=True)
+            fixture.reopen()
+            self.assertEqual(fixture.scored, ["yes", "no"])
+            self.assertNotEqual(self.assert_result(fixture, "no", 0.0), source)
+
+    def test_failed_generation_skips_only_its_own_evaluators_in_a_batch(self):
+        for fmt in ("json", "eval"):
+            with self.subTest(fmt=fmt), self.fixture(["yes", "no", "new"]) as fixture:
+                first = fixture.experiment
+                assert first.evaluator is not None
+                other_score = replace(
+                    first,
+                    evaluator=Evaluator("second", first.evaluator.scorer, version="1"),
+                )
+                sibling = replace(first, name="sibling")
+                batch = Pipeline(
+                    [first, other_score, sibling], fixture.project, maintain_order=True
+                )
+                options = {"display": "none", "log_format": fmt}
+                batch.run(show_progress=False, eval_kwargs=options)
+                self.assertEqual(fixture.generated, ["yes", "no"])
+                self.assertEqual(fixture.scored, ["yes", "yes", "no"])
+                saved = {}
+                for key in (
+                    first.generation_record,
+                    first.evaluation_record,
+                    other_score.evaluation_record,
+                ):
+                    result = fixture.project.get_record(key)
+                    assert result is not None and result.log_location
+                    saved[key] = (result, Path(result.log_location).read_bytes())
+
+                with patch(
+                    "evalsense.workflow.pipeline.eval",
+                    wraps=inspect_eval,
+                    side_effect=[RuntimeError("first model unavailable"), DEFAULT],
+                ) as run:
+                    batch.run(show_progress=False, force_rerun=True, eval_kwargs=options)
+                self.assertEqual(run.call_count, 2)
+                self.assertEqual(fixture.generated, ["yes", "no", "new"])
+                self.assertEqual(fixture.scored, ["yes", "yes", "no", "new"])
+
+                fixture.reopen()
+                for key, (result, contents) in saved.items():
+                    self.assertEqual(fixture.project.get_record(key), result)
+                    assert result.log_location is not None
+                    self.assertEqual(Path(result.log_location).read_bytes(), contents)
+                sibling_log = fixture.project.get_log(sibling.evaluation_record)
+                assert sibling_log is not None and sibling_log.samples
+                self.assertEqual(sibling_log.samples[0].output.completion, "new")
+
+                # The skip applies only to the failed run, not an explicit rescore.
+                batch.evaluate(show_progress=False, force_rerun=True)
+                self.assertEqual(fixture.scored[4:], ["yes", "yes", "new"])
+
+    def test_failed_forced_run_with_no_saved_evaluation_cannot_score_old_output(self):
+        with self.fixture(["yes"]) as fixture:
+            fixture.generate("json")
+            with patch("evalsense.workflow.pipeline.eval", return_value=[]):
+                fixture.run("json", force=True)
+            fixture.reopen()
+            self.assertIsNone(
+                fixture.project.get_record(fixture.experiment.evaluation_record)
+            )
+            self.assertEqual(fixture.scored, [])
+            fixture.evaluate()
+            self.assert_result(fixture, "yes", 1.0)
 
     def test_cached_evaluation_and_forced_rescore_keep_generation_unchanged(self):
         for log_format in ("json", "eval"):

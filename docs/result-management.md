@@ -124,8 +124,8 @@ Choose the operation that matches the intended work.
 | `pipeline.evaluate(force_rerun=True)` | Rescore the current successful generation without running generation again. |
 | `pipeline.evaluate()` | Reuse a successful evaluation only when its source still matches the current generation. Otherwise initialise from the current generation and score it. |
 
-Generation and evaluation can also run separately. The later evaluation refreshes
-its source even without a second force flag.
+Generation and evaluation can also run separately. After generation succeeds, the
+later evaluation refreshes its source even without a second force flag.
 
 ```python
 pipeline.generate(force_rerun=True)
@@ -145,8 +145,32 @@ again. If it has been removed or changed, the evaluation is recorded as an error
 The metadata commit also checks the source while holding the project lock. A
 change between those checks raises `ProjectConflictError` and leaves the latest
 registration intact. Inspect the current records before rerunning evaluation.
-Retention of earlier generation artifacts after a failed rerun remains tracked
-in [#62](https://github.com/nhsengland/evalsense/issues/62).
+
+### When a forced generation fails
+
+A forced generation writes to a new attempt directory. If the project already
+has a successful generation for that configuration, it stays current while the
+model runs. EvalSense checks the saved replacement log before committing the
+new record. A concurrent change to the same record can raise
+`ProjectConflictError`. Reopen the project and check which result is current
+before retrying.
+
+If the attempt fails, the earlier result and its evaluations remain available.
+A successful record after a forced run can therefore refer to the **previous**
+generation. Check the pipeline messages and the log path before reporting a
+new result. A failed attempt may leave an [untracked log](#untracked-logs).
+
+- `pipeline.run(force_rerun=True)` skips all evaluators for a failed generation.
+  Other generations in the batch can still complete and be scored.
+- A later `pipeline.evaluate()` uses the current successful generation, even
+  if the most recent forced attempt failed. Check the record first when calling
+  generation and evaluation separately.
+- To try generating again, pass `force_rerun=True`. A normal run can reuse
+  the saved success.
+
+A successful replacement keeps the earlier generation file on disk. Once no
+record references that file, it appears among the untracked logs. Keep separate
+backups of any results you need to retain.
 
 ## Concurrent project access
 
