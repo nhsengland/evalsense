@@ -1,3 +1,4 @@
+import BrowserOnly from "@docusaurus/BrowserOnly";
 import Layout from "@theme/Layout";
 import InteractiveGuide from "@site/src/components/InteractiveGuide/InteractiveGuide";
 import Typography from "@mui/material/Typography";
@@ -13,7 +14,7 @@ export default function GuidePage() {
         <Typography variant="h4" component="h1" gutterBottom>
           LLM Evaluation Guide
         </Typography>
-        <InteractiveGuide />
+        <BrowserOnly>{() => <InteractiveGuide />}</BrowserOnly>
       </Container>
     </Layout>
   );

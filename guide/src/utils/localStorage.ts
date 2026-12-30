@@ -39,17 +39,20 @@ export function setPresetToLoad(presetGuideState) {
   }
 }
 
-export function loadAndClearPreset() {
+export function loadPreset() {
   try {
     const presetState = localStorage.getItem(PRESET_STATE_KEY);
-    if (presetState) {
-      localStorage.removeItem(PRESET_STATE_KEY);
-      return JSON.parse(presetState);
-    }
-    return undefined;
+    return presetState ? JSON.parse(presetState) : undefined;
   } catch (err) {
     console.error("Could not load preset state", err);
-    localStorage.removeItem(PRESET_STATE_KEY);
     return undefined;
+  }
+}
+
+export function clearPreset() {
+  try {
+    localStorage.removeItem(PRESET_STATE_KEY);
+  } catch (err) {
+    console.error("Could not clear preset state", err);
   }
 }
