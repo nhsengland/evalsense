@@ -32,6 +32,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 - Deliberate two-tier meta-evaluations report pairwise ordering accuracy, concordant/discordant counts and Wilson intervals on the mean-correlation scale. Ties remain explicit exclusions. Three-or-more-tier designs retain sample-level bootstrap intervals.
 
 ### Bug fixes
+- Recheck selected guide methods when the task or reference availability changes. Recheck saved plans and presets on load, and count only eligible methods towards coverage (#65).
 - Corpus BLEU now pools prediction/reference pairs across all epochs (#69). The pipeline keeps the mean sentence score per sample. Direct Inspect callers scoring repeated generations should pass `epochs_reducer=bleu_epochs()`.
 - Reject incompatible categorical class mappings before casting and concatenating dataset splits. Dictionary loading preserves each split's original mappings.
 - Protect generation logs referenced only by evaluation provenance during untracked-log inspection and explicit cleanup.
