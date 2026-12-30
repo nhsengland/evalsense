@@ -30,7 +30,7 @@ jobs:
       - name: Install project
         run: npm ci
       - name: Run ESLint
-        run: npx eslint src/ --max-warnings=0
+        run: npx eslint src/ tests/ playwright.config.ts --max-warnings=0
 
   build:
     runs-on: ubuntu-latest
@@ -47,3 +47,7 @@ jobs:
         run: npm ci
       - name: Build project
         run: npm run build
+      - name: Install headless Chromium
+        run: npx playwright install --with-deps --only-shell chromium
+      - name: Test the built guide
+        run: npm test

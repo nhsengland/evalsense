@@ -3,18 +3,21 @@ import Box from "@mui/material/Box";
 import Stepper from "@mui/material/Stepper";
 import Button from "@mui/material/Button";
 import Typography from "@mui/material/Typography";
-import CircularProgress from "@mui/material/CircularProgress";
 import questionnaireData from "@site/src/data/questionnaire.json";
 import QuestionStep from "../QuestionStep/QuestionStep";
 import SuggestionStep from "../SuggestionStep/SuggestionStep";
 import SummaryReport from "@site/src/components/SummaryReport/SummaryReport";
 import WelcomeStep from "../WelcomeStep/WelcomeStep";
-import { filterAndRankMethods } from "@site/src/utils/evaluationLogic";
+import {
+  filterAndRankMethods,
+  getEligibleSelections,
+} from "@site/src/utils/evaluationLogic";
 import {
   saveGuideState,
   loadGuideState,
   clearGuideState,
-  loadAndClearPreset,
+  loadPreset,
+  clearPreset,
 } from "@site/src/utils/localStorage";
 import {
   Alert,
@@ -25,7 +28,7 @@ import {
   Snackbar,
 } from "@mui/material";
 import ReplayIcon from "@mui/icons-material/Replay";
-import { ImportanceRating } from "@site/src/types/evaluation.types";
+import { GuideAnswers, GuideState } from "@site/src/types/evaluation.types";
 
 const getQuestionConfig = (qId) => questionnaireData.questions[qId];
 
@@ -39,69 +42,65 @@ const steps = [
   { id: "summary", label: "Summary" },
 ];
 
-const initialState = {
+const initialState: GuideState = {
   activeStepId: questionnaireData.initial_question,
   answers: {},
   selectedMethodIds: [],
-  suggestionsData: {
-    filteredMethods: [],
-    desiredQualities: [],
-    desiredRisks: [],
-  },
 };
 
-// Lazy initialization function for state
-const initializeGuideState = () => {
-  // Check if we're in a browser environment
-  if (typeof window === "undefined") {
-    return initialState;
-  }
+// Old saved plans can include suggestions computed for different answers.
+// Retain the user's choices, then derive suggestions from the current catalogue.
+function revalidatePlan({
+  activeStepId = initialState.activeStepId,
+  answers = {},
+  selectedMethodIds = [],
+}: Partial<GuideState>): GuideState {
+  return {
+    activeStepId,
+    answers,
+    selectedMethodIds: getEligibleSelections(answers, selectedMethodIds).map(
+      (method) => method.id,
+    ),
+  };
+}
 
-  const presetState = loadAndClearPreset();
-
-  if (presetState) {
-    if (presetState.activeStepId === "suggestions") {
-      const results = filterAndRankMethods(presetState.answers);
-      presetState.suggestionsData = results;
-    }
-
-    return { ...initialState, ...presetState };
-  }
-
-  const loadedState = loadGuideState();
-  return loadedState || initialState;
-};
+function initializeGuideState(): GuideState {
+  return revalidatePlan(loadPreset() ?? loadGuideState() ?? initialState);
+}
 
 export default function InteractiveGuide() {
   const [guideState, setGuideState] = useState(initializeGuideState);
 
-  const { activeStepId, answers, selectedMethodIds, suggestionsData } =
-    guideState;
+  const { activeStepId, answers, selectedMethodIds } = guideState;
 
-  const [isLoadingSuggestions, setIsLoadingSuggestions] = useState(false);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
 
   const activeStepIndex = steps.findIndex((step) => step.id === activeStepId);
   const currentQuestionConfig = getQuestionConfig(activeStepId);
 
-  const updateState = (newState) => {
+  const updateState = (newState: Partial<GuideState>) => {
     setGuideState((prevState) => ({ ...prevState, ...newState }));
   };
 
   useEffect(() => {
-    saveGuideState({
-      activeStepId,
-      answers,
-      selectedMethodIds,
-      suggestionsData,
-    });
-  }, [activeStepId, answers, selectedMethodIds, suggestionsData]);
+    // A render may be retried before React commits the initial state.
+    clearPreset();
+  }, []);
+
+  useEffect(() => {
+    saveGuideState(guideState);
+  }, [guideState]);
 
   const handleAnswerChange = (
     questionId: string,
-    answer: string | string[] | ImportanceRating[],
+    answer: GuideAnswers[string],
   ) => {
-    updateState({ answers: { ...answers, [questionId]: answer } });
+    setGuideState((previous) =>
+      revalidatePlan({
+        ...previous,
+        answers: { ...previous.answers, [questionId]: answer },
+      }),
+    );
   };
 
   const handleSelectMethod = (methodId) => {
@@ -134,18 +133,7 @@ export default function InteractiveGuide() {
     }
 
     if (nextStepId) {
-      if (nextStepId === "suggestions") {
-        setIsLoadingSuggestions(true);
-        // Calculate suggestions before moving to the step
-        const results = filterAndRankMethods(answers);
-        updateState({
-          suggestionsData: results,
-          activeStepId: nextStepId,
-        });
-        setIsLoadingSuggestions(false);
-      } else {
-        setActiveStepId(nextStepId);
-      }
+      setActiveStepId(nextStepId);
     }
   };
 
@@ -156,26 +144,11 @@ export default function InteractiveGuide() {
   };
 
   const renderStepContent = () => {
-    if (isLoadingSuggestions) {
-      return (
-        <Box sx={{ display: "flex", justifyContent: "center", p: 3 }}>
-          <CircularProgress />
-        </Box>
-      );
-    }
-
     switch (activeStepId) {
       case "welcome":
         return <WelcomeStep />;
-      case "suggestions":
-        // If we somehow reach suggestions without data, show loading
-        if (suggestionsData.filteredMethods.length === 0) {
-          return (
-            <Box sx={{ display: "flex", justifyContent: "center", p: 3 }}>
-              <CircularProgress />
-            </Box>
-          );
-        }
+      case "suggestions": {
+        const suggestionsData = filterAndRankMethods(answers);
         return (
           <SuggestionStep
             suggestedMethods={suggestionsData.filteredMethods}
@@ -185,6 +158,7 @@ export default function InteractiveGuide() {
             onSelectMethod={handleSelectMethod}
           />
         );
+      }
       case "summary":
         return (
           <SummaryReport

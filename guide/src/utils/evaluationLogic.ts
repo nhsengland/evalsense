@@ -73,6 +73,29 @@ export function getQualitiesForRisks(
   return result;
 }
 
+function isMethodEligible(method: Method, answers: GuideAnswers): boolean {
+  const task = answers.q_task_type;
+  if (
+    typeof task === "string" &&
+    task &&
+    !method.supported_tasks.includes(task)
+  ) {
+    return false;
+  }
+  return (
+    answers.q_references !== "no" || method.reference_requirement !== "required"
+  );
+}
+
+export function getEligibleSelections(
+  answers: GuideAnswers,
+  selectedMethodIds: string[],
+): Method[] {
+  return getItemsByIds("methods", selectedMethodIds).filter((method) =>
+    isMethodEligible(method, answers),
+  );
+}
+
 export function filterAndRankMethods(answers: GuideAnswers): SuggestionsData {
   const allMethods = getData("methods") as Method[];
 
@@ -89,25 +112,12 @@ export function filterAndRankMethods(answers: GuideAnswers): SuggestionsData {
     .filter((r) => r.importance > 1)
     .map((r) => r.id);
 
-  const taskType = answers.q_task_type as string | undefined;
-  const noReference = answers.q_references === "no";
-
   const desiredQualities = getItemsByIds("qualities", desiredQualityIds);
   const desiredRisks = getItemsByIds("risks", desiredRiskIds);
 
-  const filtered = allMethods.filter((method) => {
-    // 1. Task suitability check
-    if (taskType && !method.supported_tasks.includes(taskType)) {
-      return false;
-    }
-
-    // 2. Reference requirement check
-    if (noReference && method.reference_requirement === "required") {
-      return false;
-    }
-
-    return true;
-  });
+  const filtered = allMethods.filter((method) =>
+    isMethodEligible(method, answers),
+  );
 
   // Calculate score for each method based on user's desired qualities/risks
   const scoredMethods = filtered.map((method) => {
@@ -150,7 +160,7 @@ export function filterAndRankMethods(answers: GuideAnswers): SuggestionsData {
 
 /**
  * Calculates coverage of desired qualities/risks by selected methods.
- * @param {string[]} selectedMethodIds - Array of IDs of methods chosen by the user.
+ * @param {Method[]} selectedMethods - Selected methods eligible for the current answers.
  * @param {Quality[]} desiredQualities - Array of desired quality objects.
  * @param {Risk[]} desiredRisks - Array of desired risk objects.
  * @param {ImportanceRating[]} qualityRatings - Array of quality importance ratings.
@@ -158,13 +168,12 @@ export function filterAndRankMethods(answers: GuideAnswers): SuggestionsData {
  * @returns {object} - { coverage: { quality/risk_id: best_coverage_level }, uncovered: { qualities: [...], risks: [...] } }
  */
 export function calculateCoverage(
-  selectedMethodIds: string[],
+  selectedMethods: Method[],
   desiredQualities: Quality[],
   desiredRisks: Risk[],
   qualityRatings: ImportanceRating[] = [],
   riskRatings: ImportanceRating[] = [],
 ): CoverageResult {
-  const selectedMethods = getItemsByIds("methods", selectedMethodIds);
   const coverageMap: CoverageMap = {};
 
   // Filter to only include qualities and risks with importance > 1
