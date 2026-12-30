@@ -46,7 +46,7 @@ function IconContainer(props: IconContainerProps) {
 interface QuestionStepProps {
   questionConfig: Question;
   currentAnswer: GuideAnswers[string];
-  onChange: (answer: string | string[] | ImportanceRating[]) => void;
+  onChange: (answer: GuideAnswers[string]) => void;
   allAnswers?: GuideAnswers;
 }
 
