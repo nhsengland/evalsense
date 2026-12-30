@@ -34,6 +34,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 ### Bug fixes
 - Corpus BLEU now pools prediction/reference pairs across all epochs (#69). The pipeline keeps the mean sentence score per sample. Direct Inspect callers scoring repeated generations should pass `epochs_reducer=bleu_epochs()`.
 - Reject incompatible categorical class mappings before casting and concatenating dataset splits. Dictionary loading preserves each split's original mappings.
+- Use `main` for Hugging Face datasets when the revision is omitted. An explicit revision such as `default` is still honoured (#66).
 - Protect generation logs referenced only by evaluation provenance during untracked-log inspection and explicit cleanup.
 - Limit explicit untracked-log cleanup to readable error or cancelled logs inside the project. Preserve successful, started and unreadable files, and ignore symbolic links.
 - Preserve unregistered generation and evaluation logs when opening a project. Loading no longer deletes files that may be recoverable after an interrupted run.
