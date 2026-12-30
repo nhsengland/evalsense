@@ -60,9 +60,10 @@ const SuggestionStep: React.FC<SuggestionStepProps> = ({
         Suggested Evaluation Methods
       </Typography>
       <Typography variant="body1" gutterBottom>
-        Based on your requirements, here are some suggested methods, grouped by
-        the qualities and risks you selected. Please select the methods you plan
-        to use.
+        Select the methods you plan to use for each quality and risk. If you
+        change the task or whether you have reference outputs, the guide removes
+        methods that no longer fit. You can select them again if they become
+        eligible.
       </Typography>
 
       {!hasSuggestions && (
