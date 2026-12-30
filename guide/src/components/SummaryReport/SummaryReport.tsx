@@ -13,7 +13,10 @@ import CheckCircleIcon from "@mui/icons-material/CheckCircle";
 import WarningIcon from "@mui/icons-material/Warning";
 import CancelIcon from "@mui/icons-material/Cancel";
 import { getItemById, getItemsByIds } from "@site/src/utils/dataLoaders";
-import { calculateCoverage } from "@site/src/utils/evaluationLogic";
+import {
+  calculateCoverage,
+  getEligibleSelections,
+} from "@site/src/utils/evaluationLogic";
 import {
   GuideAnswers,
   ImportanceRating,
@@ -53,10 +56,10 @@ export default function SummaryReport({
 
   const desiredQualities = getItemsByIds("qualities", desiredQualityIds);
   const desiredRisks = getItemsByIds("risks", desiredRiskIds);
-  const selectedMethods = getItemsByIds("methods", selectedMethodIds);
+  const selectedMethods = getEligibleSelections(answers, selectedMethodIds);
 
   const { coverage, uncovered, partiallyCovered } = calculateCoverage(
-    selectedMethodIds,
+    selectedMethods,
     desiredQualities,
     desiredRisks,
     qualityRatings,

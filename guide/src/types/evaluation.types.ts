@@ -91,7 +91,6 @@ export interface GuideState {
   activeStepId: string;
   answers: GuideAnswers;
   selectedMethodIds: string[];
-  suggestionsData: SuggestionsData;
 }
 
 // --- Preset Types ---
