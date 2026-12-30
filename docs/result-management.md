@@ -277,6 +277,29 @@ BERTScore's `device` and `batch_size` remain part of its identity. PyTorch does 
 [guarantee bitwise-identical results across devices and batch shapes](https://docs.pytorch.org/docs/2.10/notes/numerical_accuracy.html).
 This policy does not treat those execution settings as interchangeable.
 
+## Hugging Face dataset revisions
+
+Leave **Dataset Version** blank in the Web UI or omit `version` in Python to
+use `main`. Split discovery, downloads and the dataset record all use the
+same revision. For a repeatable run, pass the full Hub commit ID. A branch
+such as `main` can move while its recorded name stays the same.
+
+```python
+from evalsense.datasets import DatasetManager
+
+# Uses the same cache as version="main".
+notes = DatasetManager.create("example/notes", splits=["test"])
+
+# Requests a branch or tag literally named "default".
+other = DatasetManager.create("example/notes", splits=["test"], version="default")
+```
+
+Older runs made through the factory with no revision may have recorded
+`default`. Their cached datasets and results remain separate from `main`.
+Check the recorded revision before comparing runs. To evaluate on `main`,
+leave the field blank and run the experiment again. EvalSense can reuse an
+existing download and matching results for `main`.
+
 ## Preprocessed data
 
 Preprocessed JSON files are keyed by the dataset record, Hugging Face dataset-state

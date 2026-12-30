@@ -77,6 +77,7 @@ Instructions on how to update this Changelog are available in the `Updating the 
 
 ### Documentation
 - Explain how to score repeated generations with corpus BLEU and identify pooled results.
+- Document Hugging Face revision selection and reuse of existing dataset caches (#66).
 - Explain preserved untracked logs, read-only inspection, deliberate recovery and the safeguards and limits of explicit cleanup.
 - Explain project conflict handling, revision expectations, legacy metadata, lifecycle checks and the limits of metadata transactions.
 - Explain generation source provenance, rerun and rescore behaviour, and refreshing evaluations whose saved source is missing or outdated.
