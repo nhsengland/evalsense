@@ -163,7 +163,7 @@ class DatasetManagerRegistry:
         return None
 
 
-def manager(manager: Type["DatasetManager"]) -> Type["DatasetManager"]:
+def manager[T: "DatasetManager"](manager: type[T]) -> type[T]:
     """Decorator to register a dataset manager.
 
     Args:

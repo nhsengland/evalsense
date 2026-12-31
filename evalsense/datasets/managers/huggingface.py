@@ -16,7 +16,7 @@ class HuggingFaceDatasetManager(DatasetManager):
     def __init__(
         self,
         name: str,
-        version: str = "main",
+        version: str | None = None,
         splits: list[str] | None = None,
         data_dir: str | None = None,
         **kwargs,
@@ -25,12 +25,13 @@ class HuggingFaceDatasetManager(DatasetManager):
 
         Args:
             name (str): The name of the dataset.
-            version (str, optional): The dataset version to retrieve.
+            version (str, optional): The Hub revision. Defaults to "main".
             splits (list[str], optional): The dataset splits to retrieve.
             data_dir (str, optional): The top-level directory for storing all
                 datasets. Defaults to "datasets" in the user cache directory.
             **kwargs (dict): Additional keyword arguments.
         """
+        version = version or "main"
         if splits is None:
             splits = cast(list[str], get_dataset_split_names(name, revision=version))
 
